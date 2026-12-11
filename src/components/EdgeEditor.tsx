@@ -511,6 +511,15 @@ export const EdgeEditor: React.FC<Props> = ({ data, liveSpeed, sourceLabel, targ
           Mostrar caixa de tráfego
         </label>
 
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 6 }} title="Óptica coerente: módulo ZR/ZR+ na porta do roteador (no Zabbix: Module Description 400G ZRP, porta descrita como DCO)">
+          <input
+            type="checkbox"
+            checked={!!data.dco}
+            onChange={(e) => onChange({ dco: e.target.checked || undefined })}
+          />
+          Enlace DCO (fibra coerente, ZR/ZR+)
+        </label>
+
         {/* Rodapé do card: velocidade, potência da fibra, ambos ou nada */}
         <Section title="Rodapé do card (abaixo do ↑/↓)">
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

@@ -208,6 +208,9 @@ export interface LinkEdgeData {
   flipBends?: boolean;
   /** Binding: capacidade do link (bps) */
   speedBinding?: MetricBinding;
+  /** Enlace com óptica coerente (DCO: módulo ZR/ZR+ na própria porta do roteador).
+   *  Só identifica: o card ganha o selo "DCO"; status e cores não mudam. */
+  dco?: boolean;
   /** Binding: IP associado à interface de origem (string) */
   sourceIpBinding?: MetricBinding;
   /** Binding: IP associado à interface de destino (string) */
@@ -349,6 +352,9 @@ export interface PanelOptions {
   showMinimap: boolean;
   /** Ajustar zoom automaticamente ao tamanho do container */
   fitView: boolean;
+  /** Como o ajuste enquadra o desenho: inteiro (cabe tudo) ou pela largura
+   *  (usa a largura toda e corta o que sobrar em cima e embaixo). Ausente = inteiro. */
+  fitMode?: 'inteiro' | 'largura';
   /** Animar as arestas (luz correndo no cabo) */
   animateLinks: boolean;
   /** Modo edição: permite arrastar nós e salva a posição. Só tem efeito com o
@@ -403,6 +409,7 @@ export const DEFAULT_OPTIONS: PanelOptions = {
   cardScale: 1,
   showMinimap: false,
   fitView: true,
+  fitMode: 'inteiro',
   animateLinks: true,
   editMode: false,
   showLegend: true,

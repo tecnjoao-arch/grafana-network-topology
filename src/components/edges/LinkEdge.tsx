@@ -583,6 +583,7 @@ export const LinkEdge: React.FC<Props> = ({ id, source, target, data, selected }
             tx={data.sourceTrafficUp}
             rx={data.sourceTrafficDown}
             speed={data.linkSpeed}
+            dco={!!data.dco}
             domTx={data.sourceDomTxPower}
             domRx={data.sourceDomRxPower}
             footer={publico ? 'speed' : (data.labelFooter ?? 'speed')}
@@ -614,6 +615,7 @@ export const LinkEdge: React.FC<Props> = ({ id, source, target, data, selected }
             tx={data.targetTrafficUp}
             rx={data.targetTrafficDown}
             speed={data.linkSpeed}
+            dco={!!data.dco}
             domTx={data.targetDomTxPower}
             domRx={data.targetDomRxPower}
             footer={publico ? 'speed' : (data.labelFooter ?? 'speed')}
@@ -664,6 +666,17 @@ const EndpointDot: React.FC<{
   />
 );
 
+/** Selo "DCO" (óptica coerente, ZR/ZR+): texto, não só cor — o violeta não é
+ *  cor de status em lugar nenhum do mapa. */
+export const SeloDco: React.FC<{ pal: Palette }> = ({ pal }) => (
+  <span
+    title="Óptica coerente (DCO): módulo ZR/ZR+ na porta do roteador"
+    style={{ marginLeft: 4, padding: '0 3px', borderRadius: 3, border: `1px solid ${pal.dco}`, color: pal.dco, fontWeight: 700, fontSize: '0.92em', letterSpacing: '.04em' }}
+  >
+    DCO
+  </span>
+);
+
 const IfLabel: React.FC<{
   text: string;
   ip?: string;
@@ -671,6 +684,8 @@ const IfLabel: React.FC<{
   tx?: number;
   rx?: number;
   speed?: number;
+  /** Enlace DCO (óptica coerente): selo no rodapé */
+  dco?: boolean;
   /** Potência óptica DOM do lado deste card (dBm) */
   domTx?: number;
   domRx?: number;
@@ -703,7 +718,7 @@ const IfLabel: React.FC<{
   rxLevel?: OpticalLevel;
   /** Escala só dos cards (PanelOptions.cardScale) */
   escala?: number;
-}> = ({ text, ip, errors, tx, rx, speed, domTx, domRx, footer = 'speed', x, y, color, textColor, pal, showTraffic, shortIpv6, draggable, onDragDown, onDragMove, onDragUp, onOpenDetails, onHover, onHoverEnd, dim, txLevel, rxLevel, escala = 1 }) => {
+}> = ({ text, ip, errors, tx, rx, speed, dco, domTx, domRx, footer = 'speed', x, y, color, textColor, pal, showTraffic, shortIpv6, draggable, onDragDown, onDragMove, onDragUp, onOpenDetails, onHover, onHoverEnd, dim, txLevel, rxLevel, escala = 1 }) => {
   // Copiar por endereço (IPv4 e IPv6 são linhas separadas no card)
   const [copiedIdx, copiar] = useCopiado<number>();
   const copyAddr = (addr: string, idx: number) => (e: React.MouseEvent) => {
@@ -812,8 +827,11 @@ const IfLabel: React.FC<{
           </div>
           {(footer === 'speed' || footer === 'both') && speed !== undefined && (
             <div style={{ color: pal.textMuted, fontSize: '0.88em', borderTop: `1px dashed ${pal.divider}`, marginTop: 2, paddingTop: 2, textAlign: 'center' }}>
-              {formatCapacidade(speed)}
+              {formatCapacidade(speed)}{dco && <SeloDco pal={pal} />}
             </div>
+          )}
+          {dco && !((footer === 'speed' || footer === 'both') && speed !== undefined) && (
+            <div style={{ borderTop: `1px dashed ${pal.divider}`, marginTop: 2, paddingTop: 2, textAlign: 'center' }}><SeloDco pal={pal} /></div>
           )}
           {(footer === 'fiber' || footer === 'both') && (domTx !== undefined || domRx !== undefined) && (
             // Cores de identidade (Tx verde/Rx azul) preservadas; warn/alarm sobrescrevem

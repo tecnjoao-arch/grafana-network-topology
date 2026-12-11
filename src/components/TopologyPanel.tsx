@@ -16,7 +16,7 @@ import {
 } from '../types';
 import { DataFrame, LoadingState } from '@grafana/data';
 import { DeviceNode } from './nodes/DeviceNode';
-import { LinkEdge } from './edges/LinkEdge';
+import { LinkEdge, SeloDco } from './edges/LinkEdge';
 import { LinkTooltip } from './LinkTooltip';
 import { ProtecaoModal } from './ProtecaoModal';
 import { useSemBarraHorizontal } from './useSemBarraHorizontal';
@@ -780,6 +780,9 @@ const TopologyInner: React.FC<InnerProps> = ({
   // O usuário mexeu no zoom ou arrastou o mapa: o reajuste automático não
   // desfaz isso (ver o efeito de re-fit). O botão ⛶ zera.
   const interagiu = useRef(false);
+  // Enquadramento pela largura: o ⛶ alterna para o mapa inteiro e de volta
+  const [inteiroManual, setInteiroManual] = useState(false);
+  const pelaLargura = options.fitMode === 'largura' && !editMode && !inteiroManual;
   const fitToContent = useCallback((duration = 300) => {
     const ns = nodesRef.current;
     if (!ns.length) return;
@@ -816,12 +819,29 @@ const TopologyInner: React.FC<InnerProps> = ({
       return;
     }
     setLimite(undefined);
+    // Preencher a largura (opção do painel): o desenho cresce em direção à
+    // largura toda. O que sai em cima e embaixo é só a margem reservada aos
+    // cards (m): o zoom para antes de cortar um equipamento ou uma rota — na
+    // TV com autofit (painel bem mais largo que alto), ir até a largura toda
+    // cortava a fila de cima e as nuvens de baixo inteiras. Só quando o painel
+    // é mais largo que o desenho: senão "pela largura" já é o inteiro.
+    if (pelaLargura && larguraMapa / alturaMapa > caixa.width / caixa.height) {
+      const mV = 14 * (options.fontScale ?? 1) * (options.cardScale ?? 1) + 8; // folga mínima: meio card
+      const zoomNos = alturaMapa / ((maxY - minY) + mV * 2);
+      const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, larguraMapa / caixa.width, zoomNos));
+      setViewport({
+        zoom,
+        x: larguraMapa / 2 - (caixa.x + caixa.width / 2) * zoom,
+        y: alturaMapa / 2 - (caixa.y + caixa.height / 2) * zoom,
+      }, { duration });
+      return;
+    }
     // Sempre centralizado. Encostar no topo (0.4.0-teste.9) servia quando o
     // painel era mais alto que a tela; com o autofitpanels o painel cabe na
     // tela e o mapa no alto deixava a sobra toda embaixo.
     const vp = getViewportForBounds(caixa, larguraMapa, alturaMapa, MIN_ZOOM, MAX_ZOOM, 0.02);
     setViewport(vp, { duration });
-  }, [options.fontScale, options.cardScale, setViewport, larguraMapa, alturaMapa, editMode]);
+  }, [options.fontScale, options.cardScale, setViewport, larguraMapa, alturaMapa, editMode, pelaLargura]);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
 
@@ -1315,7 +1335,15 @@ const TopologyInner: React.FC<InnerProps> = ({
           onZoomIn={() => { interagiu.current = true; }}
           onZoomOut={() => { interagiu.current = true; }}
         >
-          <ControlButton onClick={() => { interagiu.current = false; fitToContent(300); }} title="Ajustar à tela (preencher)">
+          <ControlButton
+            onClick={() => {
+              interagiu.current = false;
+              // Pela largura, o ⛶ alterna entre o mapa inteiro e o preenchido (o efeito de re-fit refaz o enquadramento)
+              if (options.fitMode === 'largura' && !editMode) setInteiroManual((v) => !v);
+              else fitToContent(300);
+            }}
+            title={options.fitMode === 'largura' && !editMode ? (inteiroManual ? 'Preencher a largura' : 'Mostrar o mapa inteiro') : 'Ajustar à tela (preencher)'}
+          >
             <span style={{ fontSize: 14, lineHeight: 1 }}>⛶</span>
           </ControlButton>
           {!editMode && (
@@ -1381,7 +1409,13 @@ const TopologyInner: React.FC<InnerProps> = ({
           </div>
         )}
         {options.showLegend && (
-          <Legend pal={pal} downColor={options.downColor ?? DEFAULT_OPTIONS.downColor} itens={options.legendItems} />
+          <Legend
+            pal={pal}
+            downColor={options.downColor ?? DEFAULT_OPTIONS.downColor}
+            itens={options.legendItems}
+            dco={topology.edges.some((e) => e.data?.dco)}
+            compacta={width < 600}
+          />
         )}
       </ReactFlow>
 
@@ -1660,7 +1694,11 @@ const EditModeBanner: React.FC<{ onAddNode: () => void; onFiltroExato: () => voi
  *  Editada nas opções (itens), cada cor passa pelo mesmo piso de contraste da
  *  linha de cor fixa/regra: o traço da legenda sai no tom da linha no mapa.
  *  Item sem texto (ainda sendo digitado) não aparece. */
-const Legend: React.FC<{ pal: Palette; downColor: string; itens?: LegendItem[] }> = ({ pal, downColor, itens }) => {
+/** `dco`: algum link marcado como DCO → a legenda explica o selo.
+ *  `compacta` (painel estreito, celular): a legenda vira um botão "Legenda" que
+ *  abre ao tocar — aberta, ela cobria um canto inteiro do mapa. */
+const Legend: React.FC<{ pal: Palette; downColor: string; itens?: LegendItem[]; dco?: boolean; compacta?: boolean }> = ({ pal, downColor, itens, dco, compacta }) => {
+  const [aberta, setAberta] = useState(false);
   const linhas: Array<[string, string]> = itens
     ? itens.filter((i) => String(i?.label ?? '').trim())
       .map((i) => [ensureContrast(i.color, pal.canvas, 3), String(i.label).trim()])
@@ -1670,24 +1708,37 @@ const Legend: React.FC<{ pal: Palette; downColor: string; itens?: LegendItem[] }
       [ensureContrast(downColor, pal.canvas, 3), 'down'],
       [pal.line.unknown, 'sem status'],
     ];
-  if (!linhas.length) return null;
+  if (!linhas.length && !dco) return null;
+  const caixa: React.CSSProperties = {
+    position: 'absolute', bottom: compacta ? 8 : 12, right: compacta ? 8 : 12, maxWidth: 240,
+    background: pal.surface, border: `1px solid ${pal.border}`, borderRadius: 6, color: pal.text, zIndex: 10,
+    boxShadow: `0 2px 8px ${pal.shadow}`,
+  };
+  // Celular: só o botão; tocar abre e fecha
+  if (compacta && !aberta) {
+    return (
+      <button
+        onClick={() => setAberta(true)}
+        aria-expanded={false}
+        style={{ ...caixa, padding: '3px 8px', fontSize: 10, fontWeight: 600, cursor: 'pointer', pointerEvents: 'auto', fontFamily: 'inherit' }}
+      >
+        Legenda
+      </button>
+    );
+  }
   return (
     <div
+      onClick={compacta ? () => setAberta(false) : undefined}
+      role={compacta ? 'button' : undefined}
+      aria-expanded={compacta ? true : undefined}
+      title={compacta ? 'Tocar para fechar' : undefined}
       style={{
-        position: 'absolute',
-        bottom: 12,
-        right: 12,
-        maxWidth: 240,
-        background: pal.surface,
-        border: `1px solid ${pal.border}`,
-        borderRadius: 6,
-        padding: '8px 10px',
-        fontSize: 11,
-        color: pal.text,
-        zIndex: 10,
-        pointerEvents: 'none',
+        ...caixa,
+        padding: compacta ? '5px 8px' : '8px 10px',
+        fontSize: compacta ? 10 : 11,
+        pointerEvents: compacta ? 'auto' : 'none',
+        cursor: compacta ? 'pointer' : undefined,
         lineHeight: 1.6,
-        boxShadow: `0 2px 8px ${pal.shadow}`,
       }}
     >
       {linhas.map(([cor, rotulo], i) => (
@@ -1695,6 +1746,11 @@ const Legend: React.FC<{ pal: Palette; downColor: string; itens?: LegendItem[] }
           <span style={{ width: 18, height: 3, flex: 'none', background: cor, borderRadius: 1 }} /> {rotulo}
         </div>
       ))}
+      {dco && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <SeloDco pal={pal} /> fibra coerente (ZR/ZR+)
+        </div>
+      )}
     </div>
   );
 };

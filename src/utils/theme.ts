@@ -53,6 +53,8 @@ export interface Palette {
   setaIn: string;
   setaOut: string;
   ip: string;
+  /** Selo DCO (óptica coerente) no card: violeta, fora das cores de status */
+  dco: string;
   /** Potência óptica: identidade Tx/Rx e níveis */
   tx: string;
   rx: string;
@@ -88,6 +90,7 @@ const DARK: Palette = {
   setaIn: '#4ade80',
   setaOut: '#60a5fa',
   ip: '#22d3ee',
+  dco: '#c4b5fd',
   tx: '#4ade80',
   rx: '#60a5fa',
   warn: '#facc15',
@@ -121,6 +124,7 @@ const LIGHT: Palette = {
   setaIn: '#16a34a',
   setaOut: '#2563eb',
   ip: '#155e75',
+  dco: '#6d28d9',
   tx: '#166534',
   rx: '#1e40af',
   warn: '#92400e',

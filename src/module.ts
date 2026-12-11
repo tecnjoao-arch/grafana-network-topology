@@ -60,6 +60,15 @@ export const plugin = new PanelPlugin<PanelOptions>(TopologyPanel)
         defaultValue: DEFAULT_OPTIONS.fitView,
         category: ['Visual'],
       })
+      .addRadio({
+        path: 'fitMode',
+        name: 'Enquadramento',
+        description: 'Inteiro: o mapa todo cabe no painel. Preencher a largura: o desenho cresce em direção à largura toda; corta só a margem vazia em cima e embaixo, nunca um equipamento (o botão ⛶ alterna para o mapa inteiro com margem).',
+        defaultValue: DEFAULT_OPTIONS.fitMode,
+        settings: { options: [{ value: 'inteiro', label: 'Inteiro' }, { value: 'largura', label: 'Preencher a largura' }] },
+        showIf: (o) => o.fitView,
+        category: ['Visual'],
+      })
       .addBooleanSwitch({
         path: 'animateLinks',
         name: 'Animar links',
