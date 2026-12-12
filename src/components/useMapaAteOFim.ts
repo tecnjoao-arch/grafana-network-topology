@@ -6,9 +6,11 @@
 //   - no dashboard público com autofitpanels, estica os 40–78 px que o
 //     autofit do Grafana 12.4 deixa vazios embaixo do último painel (medido:
 //     o mapa terminava em 930 numa área que vai até 970).
-// No computador sem autofitpanels não mexe: o mapa fica com a altura da grade
-// do dashboard. Encaixar ali também (0.4.2/0.4.3) foi desfeito a pedido do
-// user — fica pros testes com o Grafana 13.
+//   - no computador sem autofitpanels (o dashboard logado), desde a 0.4.8, a
+//     pedido do user: o mapa cresce ou encolhe até o fim da tela em qualquer
+//     monitor — sem faixa cinza embaixo nas telas grandes, sem rolar nas
+//     pequenas. Mesma regra do celular (é o mesmo problema: grade fixa contra
+//     tela de qualquer altura).
 //
 // A altura vai numa regra CSS com !important, não no style do item: o style é
 // do React do Grafana, que o reescreve. No computador isso só acontecia ao
@@ -91,8 +93,11 @@ export function useMapaAteOFim(raiz: React.RefObject<HTMLElement | null>): void 
 
     const ajustar = () => {
       const celular = window.innerWidth <= CELULAR_ATE;
-      if (!celular && !autofit) { solta(); return; }
-      recorta = celular;
+      // Com autofit no computador o Grafana já encaixa a página: aqui só a sobra
+      // do arredondamento. Nos outros casos (celular, ou computador sem
+      // autofit) o mapa vai até o fim da tela, crescendo ou encolhendo.
+      const soSobra = autofit && !celular;
+      recorta = !soSobra;
       item = raiz.current?.closest('.react-grid-item') as HTMLElement | null;
       grade = item?.closest('.react-grid-layout') as HTMLElement | null;
       // No público a área do dashboard é uma caixa que rola; no Grafana logado
@@ -126,7 +131,7 @@ export function useMapaAteOFim(raiz: React.RefObject<HTMLElement | null>): void 
       if (visivel < ALTURA_MIN || topo < 0 || topo > visivel * TOPO_MAX) { solta(); return; }
       let alvo = Math.floor(visivel - MARGEM - topo);
 
-      if (!celular) {
+      if (soSobra) {
         // Autofit no computador (como até a 0.4.0): só a sobra do
         // arredondamento, e só crescendo
         if (transbordo(item) > 1 || alvo - r.height < 2 || alvo - r.height > SOBRA_MAX) { solta(); return; }

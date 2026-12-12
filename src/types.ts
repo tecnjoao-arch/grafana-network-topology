@@ -415,7 +415,7 @@ export const DEFAULT_OPTIONS: PanelOptions = {
   showLegend: true,
   staleThresholdSec: 180,
   dimLinksOnNodeDown: true,
-  downColor: '#ef4444',
+  downColor: '#f85149', // crit da paleta CBPF
   downLineStyle: 'solid',
   downAnimation: 'pulse',
   shortenIpv6: true,

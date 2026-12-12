@@ -76,14 +76,14 @@ const DARK: Palette = {
   nodeBorder: '#1e293b',
   border: '#334155',
   divider: 'rgba(255,255,255,0.1)',
-  text: '#f1f5f9',
-  textMuted: '#a5b4c8',
+  // Textos e estados = paleta T da LIB CBPF 2.1 (o mesmo dos dashboards do padrão, AA nos dois temas)
+  text: '#e6edf3',
+  textMuted: '#9aa4b2',
   shadow: 'rgba(0,0,0,0.4)',
   field: '#1e293b',
   switchOff: '#475569',
-  line: { up: '#22c55e', warning: '#f59e0b', down: '#ef4444', unknown: '#64748b' },
-  // unknown e down mais claros que a linha: #64748b em card escuro dava 3,8:1.
-  statusText: { up: '#22c55e', warning: '#f59e0b', down: '#fca5a5', unknown: '#a5b4c8' },
+  line: { up: '#3fb950', warning: '#d29922', down: '#f85149', unknown: '#8b949e' },
+  statusText: { up: '#3fb950', warning: '#d29922', down: '#f85149', unknown: '#8b949e' },
   inbound: '#22c55e',
   // O #3b82f6 de antes dava 4,6:1 no card
   outbound: '#60a5fa',
@@ -93,9 +93,9 @@ const DARK: Palette = {
   dco: '#c4b5fd',
   tx: '#4ade80',
   rx: '#60a5fa',
-  warn: '#facc15',
-  alarm: '#fca5a5',
-  ok: '#4ade80',
+  warn: '#d29922',
+  alarm: '#f85149',
+  ok: '#3fb950',
   minimapMask: 'rgba(2, 6, 23, 0.7)',
 };
 
@@ -108,16 +108,17 @@ const LIGHT: Palette = {
   nodeBorder: '#cbd5e1',
   border: '#cbd5e1',
   divider: 'rgba(15,23,42,0.1)',
-  text: '#0f172a',
-  textMuted: '#475569',
+  // Textos e estados = paleta T da LIB CBPF 2.1
+  text: '#1f2328',
+  textMuted: '#57606a',
   shadow: 'rgba(15,23,42,0.14)',
   field: '#f1f5f9',
   switchOff: '#94a3b8',
   // Linhas: os tons -600 dos mesmos verdes/âmbar/vermelhos (o -500 do escuro
   // ficava a 2:1 do fundo claro). Textos: os -800, a ≥ 7:1 no card branco (os
   // -700 de antes davam 5:1).
-  line: { up: '#16a34a', warning: '#d97706', down: '#dc2626', unknown: '#64748b' },
-  statusText: { up: '#166534', warning: '#92400e', down: '#991b1b', unknown: '#475569' },
+  line: { up: '#1a7f37', warning: '#9a6700', down: '#cf222e', unknown: '#6e7781' },
+  statusText: { up: '#1a7f37', warning: '#9a6700', down: '#cf222e', unknown: '#6e7781' },
   inbound: '#166534',
   outbound: '#1e40af',
   // -600: 3,3:1 e 5,2:1 no card branco
@@ -127,9 +128,9 @@ const LIGHT: Palette = {
   dco: '#6d28d9',
   tx: '#166534',
   rx: '#1e40af',
-  warn: '#92400e',
-  alarm: '#991b1b',
-  ok: '#166534',
+  warn: '#9a6700',
+  alarm: '#cf222e',
+  ok: '#1a7f37',
   minimapMask: 'rgba(226, 232, 240, 0.7)',
 };
 
