@@ -1414,7 +1414,9 @@ const TopologyInner: React.FC<InnerProps> = ({
             downColor={options.downColor ?? DEFAULT_OPTIONS.downColor}
             itens={options.legendItems}
             dco={topology.edges.some((e) => e.data?.dco)}
-            compacta={width < 600}
+            // Recolhida (botão "Legenda") sempre que o mapa não é grande: aberta, ela cobria
+            // um pedaço grande do desenho em notebook, tablet e no link público com autofit.
+            compacta={width < 1200 || height < 700}
           />
         )}
       </ReactFlow>
@@ -1695,7 +1697,7 @@ const EditModeBanner: React.FC<{ onAddNode: () => void; onFiltroExato: () => voi
  *  linha de cor fixa/regra: o traço da legenda sai no tom da linha no mapa.
  *  Item sem texto (ainda sendo digitado) não aparece. */
 /** `dco`: algum link marcado como DCO → a legenda explica o selo.
- *  `compacta` (painel estreito, celular): a legenda vira um botão "Legenda" que
+ *  `compacta` (mapa que não é grande: celular, notebook, tablet): a legenda vira um botão "Legenda" que
  *  abre ao tocar — aberta, ela cobria um canto inteiro do mapa. */
 const Legend: React.FC<{ pal: Palette; downColor: string; itens?: LegendItem[]; dco?: boolean; compacta?: boolean }> = ({ pal, downColor, itens, dco, compacta }) => {
   const [aberta, setAberta] = useState(false);
