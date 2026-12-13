@@ -149,7 +149,8 @@ export function fmtAxisBps(bps: number): string {
     if (bps >= v) {
       const n = bps / v;
       const str = n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
-      return str.replace(/\.?0+$/, '') + ' ' + s;
+      // só zeros DEPOIS da vírgula: '500' virava '5' (eixo de 500 Mb/s escrito '5 Mb/s')
+      return (str.includes('.') ? str.replace(/\.?0+$/, '') : str) + ' ' + s;
     }
   }
   return bps.toFixed(0) + ' b/s';

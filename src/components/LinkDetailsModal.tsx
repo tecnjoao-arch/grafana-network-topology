@@ -1,29 +1,39 @@
-// components/LinkDetailsModal.tsx — Modal exibido ao clicar numa aresta ou num card.
-// • Clique na LINHA → visão geral do link (os dois lados).
-// • Clique num CARD de interface → foco naquela interface específica (focusSide).
-// Convenção de cores: Inbound = verde, Outbound = azul.
+// components/LinkDetailsModal.tsx — o modal de UMA interface, ao clicar num card ou numa linha do mapa.
 //
-// O corpo é o cartão do link do plugin de instituições (src/cartao, cópia fiel
-// — não editar): gráfico com janelas 24h/2d/7d/outro período buscadas sob
-// demanda, régua e histórico da potência óptica, modelo/serial do SFP. Quando
-// a interface não está no formato que o cartão lê ("HOST: Interface X(desc):
-// Bits received"), fica a visão antiga.
+// v0.5 (13/12/2026): refeito no padrão visual CBPF, juntando o melhor das duas versões que existiam:
+//   • do modal antigo deste plugin: estado decidido pelo MAPA (ping, os dois lados, coleta parada) e o porquê
+//     dele, números atuais grandes, uso da capacidade, selo DCO, IPs inteiros para copiar, óptica pelos
+//     bindings (a fibra coerente chama a porta de "Optics0/0/0/N" e o cartão não casa sozinho);
+//   • do cartão do plugin "Links das Instituições" (src/cartao, cópia fiel — só LIDO daqui): janelas 24h/2d/7d e
+//     outro período buscadas sob demanda só desta interface, pico de cada bloco, Atual/Média/Máx como no MRTG,
+//     amostragem, régua da potência com os limiares do transceiver, inventário do SFP, ponta remota e
+//     erros/descartes.
+// Gráficos em ECharts (detalhes/Graficos.tsx): arrastar aproxima, duplo clique volta, dica em pt-BR presa no
+// gráfico. Nada sai do quadro: o quadro corta (overflow hidden), todo texto que cresce quebra linha, o "outro
+// período" abre DENTRO do modal (o seletor do Grafana abria um menu fora dele).
+// Modo público: só tráfego (sem interface, IP, descrição, erros e óptica) — ver semDadosPrivados/paraCartao.
 
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { DataFrame, DataQueryRequest } from '@grafana/data';
 import { useTheme2 } from '@grafana/ui';
-import { css } from '@emotion/css';
 import { LinkEdgeData, LinkStatus, MetricBinding, ModuleInfo, OpticKey } from '../types';
-import { formatBitsPerSec, formatCapacidade, linkUtilization, niceCeil, niceStep, fmtAxisBps, splitIps, canonicalizeIpv6 } from '../utils/format';
-import { resolveBindingSeries, resolveBindingDetailed, resolveBindingIdentity, BindingSeries } from '../utils/dataBinding';
-import { evalOptical, rxThresholds, txThresholds, formatRange, OpticalLevel } from '../utils/optics';
-import { BuscaHistorico, CartaoLink } from '../cartao/components/CartaoLink';
+import { formatBitsPerSec, formatCapacidade, splitIps, canonicalizeIpv6 } from '../utils/format';
+import { resolveBindingSeries, resolveBindingDetailed, resolveBindingIdentity } from '../utils/dataBinding';
+import { paletteFor } from '../utils/theme';
 import { acharLink, extrairLinks, soIps } from '../cartao/utils/dados';
 import { buscarHistorico } from '../cartao/utils/historico';
+import type { HistoricoLongo, PeriodoHistorico } from '../cartao/utils/historico';
 import { buscarHistoricoPublico, noDashboardPublico } from '../utils/historicoPublico';
+import * as O from '../cartao/utils/optica';
 import { classificaSemDom, Direcao, Optica as OpticaCartao } from '../cartao/utils/optica';
+import { fmtDesde } from '../cartao/utils/format';
+import { amostragemDe, fmtAmostragem, picoAcrescenta, resumo } from '../cartao/utils/serie';
 import type { Amostras, Estado as EstadoCartao, Link as LinkCartao } from '../cartao/types';
+import { CoresGrafico, GraficoPotencia, GraficoTrafego } from './detalhes/Graficos';
+
+/** A função que busca uma janela longa de UMA interface (a mesma forma da do cartão). */
+type BuscaHistorico = (l: LinkCartao, p: PeriodoHistorico) => Promise<HistoricoLongo>;
 
 interface Props {
   edgeId: string;
@@ -45,8 +55,6 @@ interface Props {
   onClose: () => void;
 }
 
-const IN_COLOR = '#22c55e';   // Inbound (verde)
-const OUT_COLOR = '#3b82f6';  // Outbound (azul)
 
 /** Dados consolidados de um lado (interface) do link. */
 interface SideInfo {
@@ -132,11 +140,6 @@ function semDadosPrivados(s: SideInfo): SideInfo {
     domTemp: undefined, domVolt: undefined, domBias: undefined, domTx: undefined, domRx: undefined,
     optics: undefined, module: undefined, domTxBinding: undefined, domRxBinding: undefined,
   };
-}
-
-function hasDom(s: SideInfo): boolean {
-  return s.domTemp !== undefined || s.domVolt !== undefined || s.domBias !== undefined
-    || s.domTx !== undefined || s.domRx !== undefined;
 }
 
 /** A interface deste lado no modelo do cartão, achada pela série que os
@@ -249,492 +252,528 @@ function paraCartao(l: LinkCartao, mapa: LinkStatus, series: DataFrame[], side: 
   };
 }
 
-/** Cor do % de uso no cartão: os degraus do selo "% utilizado" da visão
- *  antiga (50 / 80), nas cores do cartão. */
-const corUso = (pct?: number): string | undefined =>
-  pct === undefined ? undefined : pct >= 80 ? '#ff5252' : pct >= 50 ? '#ffa726' : '#00c853';
+// ═══════════════════════════════════════════════════════════════ visual CBPF
+
+/** Paleta T da LIB CBPF 2.1 (contraste AA nos dois temas) — a mesma dos dashboards do padrão. */
+function coresCbpf(escuro: boolean) {
+  return escuro
+    ? { text: '#e6edf3', muted: '#9aa4b2', card: 'rgba(255,255,255,.035)', card2: 'rgba(255,255,255,.06)', border: 'rgba(255,255,255,.12)',
+      track: 'rgba(255,255,255,.09)', ok: '#3fb950', warn: '#d29922', crit: '#f85149', na: '#8b949e', mnt: '#a371f7', acc: '#58a6ff' }
+    : { text: '#1f2328', muted: '#57606a', card: '#f6f8fa', card2: '#eef1f4', border: '#d0d7de',
+      track: '#e6e9ed', ok: '#1a7f37', warn: '#9a6700', crit: '#cf222e', na: '#6e7781', mnt: '#8250df', acc: '#0969da' };
+}
+type Cores = ReturnType<typeof coresCbpf>;
+type K = 'ok' | 'warn' | 'crit' | 'na' | 'mnt';
+
+const tint = (hex: string, a: number) => {
+  const n = parseInt(hex.replace('#', ''), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+};
+
+/** O estado do mapa nos estados padronizados (sempre ícone + texto, nunca só cor). */
+const ESTADO: Record<LinkStatus, { k: K; txt: string }> = {
+  up: { k: 'ok', txt: 'NO AR' }, warning: { k: 'warn', txt: 'ATENÇÃO' }, down: { k: 'crit', txt: 'FORA' }, unknown: { k: 'na', txt: 'SEM DADOS' },
+};
+const NIVEL_OPTICO: Record<O.NivelOptico, K> = { ok: 'ok', warn: 'warn', alarm: 'crit', los: 'mnt', nodata: 'na' };
+
+const Icone: React.FC<{ k: K; s?: number }> = ({ k, s = 14 }) => (
+  <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: 'none' }}>
+    {k === 'ok' ? <path d="M5 12.5l4.5 4.5L19 7.5" /> : k === 'crit' ? <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+      : k === 'warn' ? <path d="M12 6v8M12 18.5v.5" /> : k === 'mnt' ? <path d="M12 6v8M12 18.5v.5" /> : <path d="M6 12h12" />}
+  </svg>
+);
+
+const Pilula: React.FC<{ cor: string; children: React.ReactNode; title?: string; k?: K }> = ({ cor, children, title, k }) => (
+  <span title={title} style={{
+    display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 999, fontSize: 11.5, fontWeight: 700,
+    letterSpacing: '.04em', color: cor, background: tint(cor, 0.13), border: `1px solid ${tint(cor, 0.45)}`, whiteSpace: 'nowrap', maxWidth: '100%',
+  }}>
+    {k && <Icone k={k} s={12} />}{children}
+  </span>
+);
+
+const Rotulo: React.FC<{ C: Cores; children: React.ReactNode }> = ({ C, children }) => (
+  <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.08em', textTransform: 'uppercase', color: C.muted }}>{children}</div>
+);
+
+const Kpi: React.FC<{ C: Cores; rotulo: string; valor: string; cor?: string; sub?: string; barra?: number; title?: string }> = ({ C, rotulo, valor, cor, sub, barra, title }) => (
+  <div title={title} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: '10px 14px', minWidth: 0 }}>
+    <Rotulo C={C}>{rotulo}</Rotulo>
+    <div style={{ marginTop: 4, fontSize: 'clamp(18px, 4.6vw, 22px)', fontWeight: 800, lineHeight: 1.2, color: cor ?? C.text, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}>{valor}</div>
+    {barra !== undefined && (
+      <div style={{ height: 5, background: C.track, borderRadius: 3, marginTop: 7, overflow: 'hidden' }}>
+        <div style={{ width: `${Math.max(0, Math.min(100, barra))}%`, height: '100%', background: cor ?? C.acc, borderRadius: 3 }} />
+      </div>
+    )}
+    {sub && <div style={{ marginTop: 5, fontSize: 11.5, color: C.muted, overflowWrap: 'anywhere' }}>{sub}</div>}
+  </div>
+);
+
+/** Botões de escolha (Tráfego|Potência, janelas). Quebram linha se faltar largura: nunca saem do quadro. */
+function Segmentos<V extends string>({ C, opcoes, valor, onChange, rotulo }: {
+  C: Cores; opcoes: Array<{ label: string; value: V; title?: string }>; valor: V; onChange: (v: V) => void; rotulo: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={rotulo} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 2, padding: 2, borderRadius: 9, background: C.card2, border: `1px solid ${C.border}`, maxWidth: '100%' }}>
+      {opcoes.map((o) => {
+        const ativo = o.value === valor;
+        return (
+          <button key={o.value} type="button" role="radio" aria-checked={ativo} title={o.title} onClick={() => onChange(o.value)} style={{
+            padding: '4px 11px', fontSize: 12, fontWeight: 600, borderRadius: 7, border: 'none', cursor: 'pointer', whiteSpace: 'nowrap',
+            background: ativo ? tint(C.acc, 0.2) : 'transparent', color: ativo ? C.text : C.muted, boxShadow: ativo ? `inset 0 0 0 1px ${tint(C.acc, 0.55)}` : 'none',
+          }}>{o.label}</button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════ texto do link (lido do cartão)
+
+/** A descrição do link na forma mais útil (a mesma leitura do cartão: caminho interpretado + observação). */
+function descricaoLink(l: LinkCartao): string {
+  const a = l.alias;
+  if (!a.padronizado) return [a.anel, l.descricao].filter(Boolean).join(' · ');
+  return [a.anel, a.arco && 'Arco ' + a.arco, a.via && 'via ' + a.via, a.op && 'operadora ' + a.op, a.vlan && 'vlan ' + a.vlan, a.obs]
+    .filter(Boolean).join(' · ');
+}
+/** Onde o cabo termina do outro lado, quando a description diz. */
+function pontaRemota(l: LinkCartao): string {
+  const { eqp, porta } = l.alias;
+  return eqp && porta ? `${eqp} ${porta}` : eqp || porta || '';
+}
+/** Por que a capacidade está vazia — as duas causas pedem correções diferentes. */
+function tituloCapac(speed?: number): string | undefined {
+  if (speed) return undefined;
+  if (speed === 0) return 'O item de Speed chegou com valor 0 — o agente SNMP está reportando ifHighSpeed=0 para esta interface.';
+  return 'O item de Speed não chegou nesta janela. O Zabbix costuma gravar Speed só quando o valor muda; em janelas curtas não há amostra.';
+}
+function notaHerdada(l: LinkCartao): string | undefined {
+  const h = l.opticaHerdada;
+  if (!h) return undefined;
+  const quem = h.outrosNoPainel === 0 ? '' : h.outrosNoPainel === 1 ? ' — compartilhada com mais 1 serviço deste painel'
+    : ` — compartilhada com mais ${h.outrosNoPainel} serviços deste painel`;
+  return `Óptica da porta física ${h.porta}${quem}. O estado é da fibra, não só deste serviço.`;
+}
+
+// ═══════════════════════════════════════════════════════════════ óptica
+
+function Regua({ d, C }: { d: Direcao; C: Cores }) {
+  const r = O.regua(d);
+  if (!r) return <span style={{ fontSize: 11.5, color: C.muted }}>sem limiares do transceiver</span>;
+  const rot = O.rotulosRegua(r);
+  const ANCORA = { inicio: 'translateX(0)', meio: 'translateX(-50%)', fim: 'translateX(-100%)' } as const;
+  const linha = (qual: 'acima' | 'abaixo') => (
+    <div style={{ position: 'relative', height: 14 }}>
+      {rot.filter((x) => x.linha === qual).map((x) => (
+        <span key={x.valor + x.nivel} style={{ position: 'absolute', left: x.pct + '%', transform: ANCORA[x.alinha], fontSize: 10.5, lineHeight: '14px',
+          color: C[NIVEL_OPTICO[x.nivel]], fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{x.valor.toFixed(1)}</span>
+      ))}
+    </div>
+  );
+  const dica = `Alarm low ${d.al?.toFixed(2)} · Warning low ${d.wl?.toFixed(2)} · Warning high ${d.wh?.toFixed(2)} · Alarm high ${d.ah?.toFixed(2)} dBm`;
+  return (
+    <div title={dica} style={{ minWidth: 0 }}>
+      {linha('acima')}
+      <div style={{ position: 'relative', height: 10, borderRadius: 5, overflow: 'hidden', background: C.track }}>
+        {r.zonas.map((z, i) => (
+          <div key={i} style={{ position: 'absolute', top: 0, bottom: 0, left: z.ini + '%', width: Math.max(0, z.fim - z.ini) + '%', background: C[NIVEL_OPTICO[z.nivel]], opacity: 0.4 }} />
+        ))}
+        {r.marcas.map((m, i) => <div key={i} style={{ position: 'absolute', top: 0, bottom: 0, left: m.pct + '%', width: 1, background: C.text, opacity: 0.4 }} />)}
+        <div style={{ position: 'absolute', top: 0, bottom: 0, left: `calc(${r.agulha}% - 1.5px)`, width: 3, borderRadius: 2, background: C.text }} />
+      </div>
+      {linha('abaixo')}
+    </div>
+  );
+}
+
+const ROT_AUX: Record<string, string> = { Temperature: 'Temperatura', Voltage: 'Tensão (Vcc)', Current: 'Bias do laser' };
+
+function BlocoOptica({ o, nota, C, estreito }: { o: OpticaCartao; nota?: string; C: Cores; estreito: boolean }) {
+  const inv = o.inv;
+  const nome = inv.modelo || inv.descricao;
+  const desc = inv.modelo && inv.descricao && inv.descricao !== inv.modelo ? inv.descricao : '';
+  const dicaInv = [inv.hwrev && `HW rev ${inv.hwrev}`, inv.midia && `Mídia: ${inv.midia}`].filter(Boolean).join('\n') || undefined;
+  return (
+    <section style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: '12px 14px', minWidth: 0 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px' }}>
+        <Rotulo C={C}>Óptica do transceiver</Rotulo>
+        {(nome || inv.vendor || inv.serial) && (
+          <span style={{ fontSize: 12, color: C.muted, overflowWrap: 'anywhere' }}>
+            {nome && <b style={{ color: C.text }} title={dicaInv}>{nome}</b>}
+            {desc && <> · {desc}</>}
+            {inv.vendor && <> · {inv.vendor}</>}
+            {inv.serial && <> · S/N <span style={{ userSelect: 'all', fontFamily: 'monospace', color: C.text }} title="Clique para selecionar">{inv.serial}</span></>}
+          </span>
+        )}
+      </div>
+      {nota && <div style={{ marginTop: 6, fontSize: 11.5, color: C.muted }}>{nota}</div>}
+      {o.semDom ? (
+        <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 12.5, color: C.muted }}>
+          <Pilula cor={C.na} k="na">SEM DOM</Pilula>
+          <span>{o.semDom === 'cobre' ? 'Transceptor de cobre/DAC — potência óptica não se aplica.'
+            : 'O módulo não reporta sensores (Vcc, temperatura e bias em zero) — o LOS do sensor não é medida.'}</span>
+        </div>
+      ) : (
+        <>
+          {([['Rx', 'recebida', o.rx], ['Tx', 'enviada', o.tx]] as const).map(([rot, ext, d]) => {
+            const e = O.estadoDirecao(d);
+            const k = NIVEL_OPTICO[e.nivel];
+            return (
+              <div key={rot} style={{ marginTop: 10, display: 'grid', gridTemplateColumns: estreito ? 'auto 1fr auto' : '86px 112px auto 1fr', alignItems: 'center', gap: '4px 12px' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 700 }} title={`Potência ${ext}`}>{rot} <span style={{ fontWeight: 400, color: C.muted }}>{ext}</span></span>
+                <span style={{ fontSize: 15, fontWeight: 800, color: C[k], fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{O.fmtPotencia(d?.power)}</span>
+                <span><Pilula cor={C[k]} k={k}>{e.label}</Pilula></span>
+                <div style={{ gridColumn: estreito ? '1 / -1' : undefined, minWidth: 0 }}>{d && <Regua d={d} C={C} />}</div>
+                {d?.lanes !== undefined && d.lanes > 1 && (
+                  <span style={{ gridColumn: '1 / -1', fontSize: 11.5, color: C.muted }} title="Lanes com sinal / diferença entre elas">
+                    {d.lanes} lanes{d.spread !== undefined && ` · diferença de ${d.spread.toFixed(1)} dB entre elas`}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {['Temperature', 'Voltage', 'Current'].map((tipo) => {
+              const a = o.aux[tipo];
+              if (!a || a.value === undefined) return null;
+              const k = NIVEL_OPTICO[O.estadoAux(a)];
+              return (
+                <span key={tipo} style={{ fontSize: 12, padding: '4px 10px', borderRadius: 8, background: C.card2, border: `1px solid ${C.border}` }}>
+                  <span style={{ color: C.muted }}>{ROT_AUX[tipo]} </span>
+                  <b style={{ color: k === 'ok' ? C.text : C[k] }}>{O.fmtAux(tipo, a.value)}</b>
+                </span>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════ janelas do gráfico
+
+type Janela = 'painel' | '24h' | '2d' | '7d' | '30d' | 'livre';
+const HORAS: Record<'24h' | '2d' | '7d' | '30d', number> = { '24h': 24, '2d': 48, '7d': 168, '30d': 720 };
+type Vista = 'trafego' | 'potencia';
+
+/** "2026-12-13T09:30" para o <input type="datetime-local"> (hora local do navegador). */
+const paraInput = (t: number) => {
+  const d = new Date(t - new Date(t).getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+};
+
+function useLarguraJanela(): number {
+  const [w, setW] = React.useState(() => window.innerWidth);
+  React.useEffect(() => {
+    const f = () => setW(window.innerWidth);
+    window.addEventListener('resize', f);
+    return () => window.removeEventListener('resize', f);
+  }, []);
+  return w;
+}
+
+// ═══════════════════════════════════════════════════════════════ modal
 
 export const LinkDetailsModal: React.FC<Props> = ({
   data, sourceLabel, targetLabel, series = [], request, fimDaJanela, focusSide, publico = false, onClose,
 }) => {
   const theme = useTheme2();
-  const util = linkUtilization(Math.max(data?.trafficUp ?? 0, data?.trafficDown ?? 0), data?.linkSpeed);
-  const utilPct = (util * 100).toFixed(1);
-  const status = data?.status ?? 'unknown';
-  const statusAccent =
-    status === 'down' ? '#ef4444' : status === 'warning' ? '#f59e0b' : status === 'up' ? '#22c55e' : '#64748b';
+  const escuro = theme.isDark;
+  const C = coresCbpf(escuro);
+  const P = paletteFor(escuro ? 'dark' : 'light');
+  const largura = useLarguraJanela();
+  const estreito = largura < 640;
+  const status: LinkStatus = data?.status ?? 'unknown';
+  const est = ESTADO[status] ?? ESTADO.unknown;
+  // Público: só tráfego, histórico e a velocidade do link — sem estado, motivo nem DCO (pedido do João, 13/12/2026).
+  const corEstado = publico ? C.acc : C[est.k];
 
   const src = getSide(data, 'source', sourceLabel);
   const tgt = getSide(data, 'target', targetLabel);
-  // O modal SEMPRE mostra uma única interface (nunca os dois lados).
-  // Sem lado definido (ex: clique na linha) → origem por padrão.
+  // O modal SEMPRE mostra uma única interface. Sem lado definido (clique na linha) → origem.
   const lado = focusSide === 'target' ? tgt : src;
   const focus = publico ? semDadosPrivados(lado) : lado;
 
-  // Séries históricas da interface em foco.
-  const inHist = React.useMemo(
-    () => resolveBindingSeries(series, focus.inboundBinding),
-    [series, focus.inboundBinding]
-  );
-  const outHist = React.useMemo(
-    () => resolveBindingSeries(series, focus.outboundBinding),
-    [series, focus.outboundBinding]
-  );
+  // Histórico da janela do painel pelos bindings (quando o cartão não acha a interface).
+  const inHist = React.useMemo(() => resolveBindingSeries(series, focus.inboundBinding), [series, focus.inboundBinding]);
+  const outHist = React.useMemo(() => resolveBindingSeries(series, focus.outboundBinding), [series, focus.outboundBinding]);
 
-  // ── Cartão do link ──────────────────────────────────────────────────────
-  // extrairLinks lê o painel inteiro (~30 ms com 4 mil séries): uma vez por
-  // refresh, e só com o modal aberto.
+  // A interface no modelo do cartão. extrairLinks lê o painel inteiro (~30 ms com 4 mil séries):
+  // uma vez por refresh, e só com o modal aberto.
   const links = React.useMemo(() => extrairLinks(series), [series]);
   const achado = cartaoDoLado(series, links, focus);
   const cartao = achado.link ? paraCartao(achado.link, status, series, focus, publico) : undefined;
   const agora = fimDaJanela ?? Date.now();
 
-  // Busca das janelas longas com identidade FIXA. O cartão refaz a busca
-  // quando a função muda: recriada a cada refresh, uma janela de 7d aberta
-  // voltaria ao Zabbix a cada 10s — justamente o peso que ela existe pra evitar.
+  // Busca das janelas longas com identidade FIXA: recriada a cada refresh, uma janela de 7d aberta voltaria
+  // ao Zabbix a cada 30 s — justamente o peso que ela existe pra evitar.
   const requestRef = React.useRef(request);
   requestRef.current = request;
   const fimRef = React.useRef(agora);
   fimRef.current = agora;
   const refIdRef = React.useRef(achado.refId);
   refIdRef.current = achado.refId;
-  // No modo público o link que o cartão devolve vem sem interface e roteador
-  // (paraCartao): com ele a busca procuraria host "" e interface "" e voltaria
-  // vazia. As duas buscas usam o link original.
+  // No público o link que o cartão devolve vem sem interface e roteador: as buscas usam o original.
   const linkRef = React.useRef(achado.link);
   linkRef.current = achado.link;
   const buscar = React.useCallback<BuscaHistorico>(
-    (l, p) => buscarHistorico(requestRef.current, linkRef.current ?? l, p, fimRef.current, refIdRef.current),
-    []
-  );
-  // No dashboard público a busca do cartão (query só da interface) não passa:
-  // o visitante anônimo só roda as queries salvas do painel. Ver historicoPublico.
+    (l, p) => buscarHistorico(requestRef.current, linkRef.current ?? l, p, fimRef.current, refIdRef.current), []);
+  // No público a busca só da interface não passa (o anônimo só roda as queries salvas): ver historicoPublico.
   const buscarPublico = React.useCallback<BuscaHistorico>(
-    (l, p) => buscarHistoricoPublico(requestRef.current, linkRef.current ?? l, p, fimRef.current),
-    []
-  );
-  const busca = !request ? undefined : noDashboardPublico() ? buscarPublico : buscar;
+    (l, p) => buscarHistoricoPublico(requestRef.current, linkRef.current ?? l, p, fimRef.current), []);
+  const busca = !request || !cartao ? undefined : noDashboardPublico() ? buscarPublico : buscar;
 
-  // Cores do quadro. Com o cartão, as do tema do Grafana: o cartão segue o
-  // tema, e cartão claro em moldura escura não dá. A visão antiga tem cores
-  // escuras fixas no corpo inteiro e fica com o quadro escuro de sempre — no
-  // tema claro o texto claro dela sumiria.
-  // Com o cartão, o fundo do quadro é o MESMO do cartão (background.secondary):
-  // título e cartão viram uma peça só (ver semMoldura).
-  const q = cartao
-    ? {
-      bg: theme.colors.background.secondary, border: theme.colors.border.weak,
-      text: theme.colors.text.primary, muted: theme.colors.text.secondary,
-      // secondary, não disabled: "disabled" é baixo contraste de propósito e
-      // aqui o texto é informação ("↔ link com ...").
-      faint: theme.colors.text.secondary, head: theme.colors.background.secondary,
-    }
-    : {
-      bg: '#0f172a', border: '#334155', text: '#e2e8f0', muted: '#94a3b8', faint: '#94a3b8',
-      head: 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)',
-    };
+  // ── o que mostrar ─────────────────────────────────────────────────────
+  const iface = cartao ? cartao.iface : focus.iface;
+  // A velocidade do link aparece também no público (o João liberou: é a mesma dos cards do mapa).
+  const speed = cartao?.speed ?? data?.linkSpeed;
+  const rxAgora = cartao ? cartao.rx : focus.inbound;
+  const txAgora = cartao ? cartao.tx : focus.outbound;
+  const ips = publico ? [] : (cartao?.ip ?? splitIps(focus.ip).map(canonicalizeIpv6));
+  const via = cartao && !publico ? descricaoLink(cartao) : '';
+  const remota = cartao && !publico ? pontaRemota(cartao) : '';
+  const optica = publico ? undefined : cartao ? cartao.optica : opticaDosBindings(focus, series);
+  const uso = speed && (rxAgora !== undefined || txAgora !== undefined) ? (Math.max(rxAgora ?? 0, txAgora ?? 0) / speed) * 100 : undefined;
+  const kUso: K = uso === undefined ? 'na' : uso >= 80 ? 'crit' : uso >= 50 ? 'warn' : 'ok';
+  const desde = !publico && cartao?.estadoDesde && (status === 'down' || status === 'warning') ? fmtDesde(cartao.estadoDesde, agora) : '';
+  const erros = cartao
+    ? { e: cartao.errosIn + cartao.errosOut, d: cartao.descartesIn + cartao.descartesOut, txt: `erros ${cartao.errosIn} / ${cartao.errosOut} · descartes ${cartao.descartesIn} / ${cartao.descartesOut} (entrada / saída)` }
+    : focus.errors !== undefined ? { e: focus.errors, d: 0, txt: 'erros e descartes da interface' } : undefined;
+  const histPainel = cartao?.historico && (cartao.historico.rx || cartao.historico.tx) ? cartao.historico : {
+    rx: inHist ? { t: inHist.times, v: inHist.values } : undefined,
+    tx: outHist ? { t: outHist.times, v: outHist.values } : undefined,
+  };
+  const temPotencia = !!optica && !optica.semDom && !!(optica.rx?.serie || optica.tx?.serie);
+
+  // ── janela do gráfico (sob demanda, só desta interface) ───────────────
+  const [vistaEscolhida, setVista] = React.useState<Vista>('trafego');
+  const vista: Vista = vistaEscolhida === 'potencia' && temPotencia ? 'potencia' : 'trafego';
+  const [janela, setJanela] = React.useState<Janela>('painel');
+  const [livre, setLivre] = React.useState<{ de: number; ate: number } | null>(null);
+  const [editandoLivre, setEditandoLivre] = React.useState(false);
+  const [deTxt, setDeTxt] = React.useState(() => paraInput(agora - 24 * 3600e3));
+  const [ateTxt, setAteTxt] = React.useState(() => paraInput(agora));
+  const [longo, setLongo] = React.useState<HistoricoLongo | null>(null);
+  const [buscando, setBuscando] = React.useState(false);
+  const [erro, setErro] = React.useState<string | null>(null);
+  const [aproximado, setAproximado] = React.useState(false);
+  const [resetar, setResetar] = React.useState(0);
+
+  React.useEffect(() => {
+    const periodo: PeriodoHistorico | null = janela === 'painel' ? null
+      : janela === 'livre' ? (livre ? { de: livre.de, ate: livre.ate } : null) : { horas: HORAS[janela] };
+    setAproximado(false);
+    if (!periodo || !busca || !cartao) { setLongo(null); setErro(null); setBuscando(false); return; }
+    let vivo = true; // fechou o modal ou trocou de janela no meio: descarta
+    setBuscando(true); setErro(null); setLongo(null);
+    busca(cartao, periodo)
+      .then((h) => { if (vivo) setLongo(h); })
+      .catch((e) => { if (vivo) setErro(String(e?.message ?? e)); })
+      .finally(() => { if (vivo) setBuscando(false); });
+    return () => { vivo = false; };
+    // Só a identidade do link: o objeto muda a cada refresh e refazer 7 dias a cada 30 s é o que isto evita.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [janela, livre, cartao?.host, cartao?.iface, busca]);
+
+  const serie = janela === 'painel' ? histPainel : longo ?? undefined;
+  const picoBuscado = janela === 'painel' ? undefined : longo?.pico;
+  const pico = picoBuscado && (picoAcrescenta(serie?.rx, picoBuscado.rx) || picoAcrescenta(serie?.tx, picoBuscado.tx)) ? picoBuscado : undefined;
+  const amostragem = amostragemDe(serie?.rx ?? serie?.tx);
+  const rotuloUltimo = janela === 'livre' && livre && livre.ate < agora - 5 * 60e3 ? 'Último' : 'Atual';
+  const qual = janela === 'livre' ? 'o período' : publico && janela === '24h' ? '1d' : janela;
+
+  // Esc fecha
+  React.useEffect(() => {
+    const f = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', f);
+    return () => window.removeEventListener('keydown', f);
+  }, [onClose]);
+
+  const coresGraf = React.useMemo<CoresGrafico>(() => ({
+    texto: C.text, suave: C.muted, grade: escuro ? 'rgba(255,255,255,.08)' : 'rgba(31,35,40,.10)',
+    fundoDica: escuro ? '#1c2128' : '#ffffff', bordaDica: C.border, entrada: P.setaIn, saida: P.setaOut, aviso: C.warn, critico: C.crit,
+  }), [escuro]); // eslint-disable-line react-hooks/exhaustive-deps
+  const altura = estreito ? 200 : 250;
+
+  // Público: só períodos prefixados, para o visitante não pedir consultas grandes ao banco (pedido do João, 13/12/2026).
+  const JANELAS: Array<{ label: string; value: Janela; title?: string }> = publico ? [
+    { label: 'Agora', value: 'painel', title: 'A última hora' },
+    { label: '1d', value: '24h', title: 'Último dia' }, { label: '7d', value: '7d', title: 'Últimos 7 dias' }, { label: '30d', value: '30d', title: 'Últimos 30 dias' },
+  ] : [
+    { label: 'Painel', value: 'painel', title: 'O período do dashboard' },
+    { label: '24h', value: '24h' }, { label: '2d', value: '2d' }, { label: '7d', value: '7d' }, { label: '30d', value: '30d' },
+    { label: livre ? 'Período ✓' : 'Outro período', value: 'livre', title: 'Escolher início e fim' },
+  ];
+  const escolheJanela = (j: Janela) => {
+    if (j === 'livre' && publico) return;
+    if (j === 'livre') { setEditandoLivre(true); if (livre) setJanela('livre'); return; }
+    setEditandoLivre(false);
+    setJanela(j);
+  };
+  const deMs = new Date(deTxt).getTime(), ateMs = new Date(ateTxt).getTime();
+  const livreValido = isFinite(deMs) && isFinite(ateMs) && ateMs > deMs;
+
+  const campo: React.CSSProperties = {
+    background: escuro ? '#0d1117' : '#ffffff', color: C.text, border: `1px solid ${C.border}`, borderRadius: 7,
+    padding: '4px 8px', fontSize: 12.5, colorScheme: escuro ? 'dark' : 'light', minWidth: 0, maxWidth: '100%',
+  };
+  const botao = (ativo = true): React.CSSProperties => ({
+    padding: '5px 12px', fontSize: 12.5, fontWeight: 700, borderRadius: 7, cursor: ativo ? 'pointer' : 'not-allowed',
+    border: `1px solid ${tint(C.acc, 0.55)}`, background: tint(C.acc, ativo ? 0.18 : 0.06), color: ativo ? C.text : C.muted, whiteSpace: 'nowrap',
+  });
+
+  const legenda = vista === 'trafego' && (
+    <div style={{ marginTop: 10, display: estreito ? 'flex' : 'grid', flexDirection: 'column', gridTemplateColumns: 'max-content repeat(3, minmax(0, max-content))',
+      columnGap: 22, rowGap: estreito ? 6 : 4, fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>
+      {([['rx', '↓ Entrada', P.setaIn, rxAgora], ['tx', '↑ Saída', P.setaOut, txAgora]] as const).map(([d, rot, cor, val]) => {
+        const r = resumo(serie?.[d], pico?.[d]);
+        const item = (t: string, v?: number) => (
+          <span style={{ whiteSpace: 'nowrap' }}><span style={{ color: C.muted, marginRight: 6 }}>{t}</span><b>{formatBitsPerSec(v)}</b></span>
+        );
+        const cel = [
+          <span key="r" style={{ fontWeight: 700, color: cor, whiteSpace: 'nowrap' }}>{rot}</span>,
+          <React.Fragment key="a">{item(rotuloUltimo, r.ultimo ?? val)}</React.Fragment>,
+          <React.Fragment key="m">{item('Média', r.media)}</React.Fragment>,
+          <React.Fragment key="x">{item(pico ? 'Pico' : 'Máx', r.maximo)}</React.Fragment>,
+        ];
+        return estreito
+          ? <div key={d} style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 14px' }}>{cel}</div>
+          : <React.Fragment key={d}>{cel}</React.Fragment>;
+      })}
+    </div>
+  );
+
+  const corpoGrafico = vista === 'potencia' && optica ? (
+    <GraficoPotencia rx={optica.rx} tx={optica.tx} cores={coresGraf} altura={altura} onZoom={setAproximado} resetar={resetar} />
+  ) : janela !== 'painel' && buscando ? (
+    <Vazio C={C} altura={altura}>buscando {qual} desta interface…</Vazio>
+  ) : janela !== 'painel' && erro ? (
+    <Vazio C={C} altura={altura} k="warn" title={erro}>não deu pra buscar {qual}: {erro}</Vazio>
+  ) : serie?.rx || serie?.tx ? (
+    <GraficoTrafego rx={serie?.rx} tx={serie?.tx} rxPico={pico?.rx} txPico={pico?.tx} speed={speed} cores={coresGraf} altura={altura} onZoom={setAproximado} resetar={resetar} />
+  ) : (
+    <Vazio C={C} altura={altura}>
+      {janela === 'painel' ? 'Sem histórico na janela do painel (a consulta devolveu menos de dois pontos).'
+        : janela === 'livre' ? 'Sem dados desta interface no período.' : `Sem dados de ${qual} desta interface.`}
+    </Vazio>
+  );
 
   return createPortal(
     <div
       onClick={onClose}
-      style={{
-        position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 9999,
-        // Quem rola é o fundo, não o corpo do modal: o menu do "outro período"
-        // abre DENTRO do cartão com position absolute (Grafana 12) e qualquer
-        // overflow no caminho o cortaria. margin:auto no quadro centraliza
-        // quando cabe e encosta no topo quando não cabe.
-        display: 'flex', overflowY: 'auto', padding: '4vh 12px',
-      }}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(1,4,9,.62)', zIndex: 9999, display: 'flex', overflowY: 'auto', padding: estreito ? '10px 8px' : '4vh 16px' }}
     >
       <div
+        role="dialog" aria-modal="true" aria-label={`Detalhes da interface de ${focus.label}`}
         onClick={(e) => e.stopPropagation()}
         style={{
-          margin: 'auto',
-          // Com o cartão, largo: o gráfico usa toda a largura que receber. 900 e
-          // não 1100: a altura do gráfico é fixa (180, no cartão) e com 1100 ele
-          // virava uma faixa achatada. Nunca abaixo de ~640 se houver tela: o
-          // menu do "outro período" abre pra direita e não se reposiciona.
-          width: cartao ? 'min(900px, 96vw)' : 620, maxWidth: '100%', background: q.bg, border: `1px solid ${q.border}`,
-          // A cor do status no topo do quadro — era a borda de cima do cartão
-          borderTop: cartao ? `3px solid ${statusAccent}` : undefined,
-          borderRadius: 10, color: q.text, fontFamily: 'inherit',
-          boxShadow: '0 20px 60px rgba(0,0,0,0.7)',
-          overflow: cartao ? 'visible' : 'hidden',
+          margin: 'auto', width: 'min(980px, 100%)', boxSizing: 'border-box', overflow: 'hidden', borderRadius: 16,
+          background: theme.colors.background.primary, color: C.text, border: `1px solid ${C.border}`, borderTop: `3px solid ${corEstado}`,
+          boxShadow: escuro ? '0 24px 70px rgba(0,0,0,.7)' : '0 24px 70px rgba(15,23,42,.25)', fontVariantNumeric: 'tabular-nums',
         }}
       >
-        {/* Faixa de status no topo. Com o cartão, a borda de cima dele faz isso. */}
-        {!cartao && <div style={{ height: 4, background: statusAccent }} />}
-        {/* Header */}
-        <div
-          style={{
-            padding: cartao ? '12px 18px 6px' : '14px 18px', borderBottom: cartao ? undefined : `1px solid ${q.border}`,
-            display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start',
-            background: q.head, borderRadius: cartao ? '10px 10px 0 0' : undefined,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 12, color: q.muted, letterSpacing: 0.4 }}>Detalhes da interface</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 3 }}>
-              <span style={{ fontSize: 18, fontWeight: 700 }}>{focus.label}</span>
-              {/* Com o cartão, a interface já está no cabeçalho dele. */}
-              {!cartao && focus.iface && <span style={{ color: '#22d3ee', fontFamily: 'monospace', fontSize: 14 }}>{focus.iface}</span>}
+        {/* ── cabeçalho ── */}
+        <header style={{ padding: estreito ? '14px 14px 12px' : '16px 20px 14px', background: `radial-gradient(900px 220px at 0% 0%, ${tint(corEstado, escuro ? 0.14 : 0.07)}, transparent 70%)` }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+            <span style={{ flex: 'none', width: 34, height: 34, borderRadius: '50%', marginTop: 2, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: corEstado, color: escuro ? '#0d1117' : '#ffffff' }}>
+              {publico ? <span style={{ fontSize: 17, fontWeight: 800 }}>⇅</span> : <Icone k={est.k} s={18} />}
+            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <Rotulo C={C}>{publico ? 'Tráfego do link' : 'Detalhes da interface'}</Rotulo>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '2px 10px', marginTop: 2 }}>
+                <span style={{ fontSize: estreito ? 18 : 21, fontWeight: 800, overflowWrap: 'anywhere' }}>{focus.label}</span>
+                {iface && <span style={{ fontFamily: 'monospace', fontSize: 14, fontWeight: 700, color: P.ip, overflowWrap: 'anywhere' }}>{iface}</span>}
+              </div>
+              <div style={{ marginTop: 2, fontSize: 12.5, color: C.muted, overflowWrap: 'anywhere' }}>
+                ↔ link com <b style={{ color: C.text, fontWeight: 600 }}>{lado === src ? targetLabel : sourceLabel}</b>
+                {remota && <> · ponta remota {remota}</>}
+              </div>
             </div>
-            <div style={{ fontSize: 12, color: q.faint, fontWeight: 400, marginTop: 3 }}>
-              {/* `lado`, não `focus`: no público o focus é uma cópia sem os dados privados */}
-              ↔ link com {lado === src ? targetLabel : sourceLabel}
-            </div>
+            <button type="button" onClick={onClose} aria-label="Fechar" title="Fechar (Esc)" style={{
+              flex: 'none', width: 34, height: 34, borderRadius: 9, border: `1px solid ${C.border}`, background: C.card, color: C.muted, cursor: 'pointer', fontSize: 15,
+            }}>✕</button>
           </div>
-          <button onClick={onClose} style={{ ...btnX, color: q.muted, borderColor: q.border }}>✕</button>
-        </div>
 
-        {cartao ? (
-          <div style={{ padding: '6px 18px 18px' }}>
-            {data.statusDetail && <Causa texto={data.statusDetail} cor={statusAccent} corTexto={q.muted} />}
-            <div className={semMoldura}>
-              <CartaoLink l={cartao} corUso={corUso} agora={agora} buscarHistorico={busca} />
-            </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+            {!publico && <Pilula cor={corEstado} k={est.k}>{est.txt}{desde && ` · ${desde}`}</Pilula>}
+            {!publico && data?.dco && <Pilula cor={P.dco} title="Enlace de fibra coerente (DCO, ZR/ZR+)">DCO · fibra coerente</Pilula>}
+            {speed ? <Pilula cor={C.muted}>{formatCapacidade(speed).replace('/s', '')}</Pilula> : null}
+            {ips.map((ip) => (
+              <span key={ip} title="IP da interface. Clique para selecionar." style={{
+                fontFamily: 'monospace', fontSize: 12, padding: '3px 9px', borderRadius: 999, border: `1px solid ${C.border}`, background: C.card,
+                userSelect: 'all', cursor: 'text', overflowWrap: 'anywhere', maxWidth: '100%',
+              }}>{ip}</span>
+            ))}
           </div>
-        ) : (
-        <div style={{ padding: 18, maxHeight: '80vh', overflowY: 'auto' }}>
-          {data.statusDetail && <Causa texto={data.statusDetail} cor={statusAccent} corTexto={q.muted} />}
-          {/* Badges */}
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-            <StatusBadge status={status} />
-            <UtilBadge pct={utilPct} util={util} />
-            {data.linkSpeed !== undefined && (
-              <span style={badgeNeutral}>Capacidade {formatCapacidade(data.linkSpeed)}</span>
+          {!publico && data?.statusDetail && (
+            <div style={{ marginTop: 10, fontSize: 12.5, color: C.text, padding: '7px 10px', borderRadius: 8, background: tint(corEstado, 0.1), borderLeft: `3px solid ${corEstado}`, overflowWrap: 'anywhere' }}>
+              {data.statusDetail}
+            </div>
+          )}
+          {via && <div style={{ marginTop: 8, fontSize: 12, color: C.muted, overflowWrap: 'anywhere' }} title={cartao?.descricao}>{via}</div>}
+        </header>
+
+        <div style={{ padding: estreito ? '0 14px 14px' : '0 20px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* ── agora ── */}
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${estreito ? 140 : 170}px, 1fr))`, gap: 10 }}>
+            <Kpi C={C} rotulo="↓ Entrada" valor={formatBitsPerSec(rxAgora)} cor={P.inbound} sub="agora" />
+            <Kpi C={C} rotulo="↑ Saída" valor={formatBitsPerSec(txAgora)} cor={P.outbound} sub="agora" />
+            <Kpi C={C} rotulo="Uso da capacidade" valor={uso === undefined ? '—' : `${uso.toFixed(1).replace('.', ',')}%`} cor={uso === undefined ? C.muted : C[kUso]}
+              barra={uso} sub={speed ? `de ${formatCapacidade(speed).replace('/s', '')}, sentido mais carregado` : 'capacidade desconhecida'} title={tituloCapac(speed)} />
+            {!publico && erros && (
+              <Kpi C={C} rotulo="Erros / descartes" valor={erros.e + erros.d === 0 ? 'nenhum' : `${erros.e} / ${erros.d}`}
+                cor={erros.e > 0 ? C.crit : erros.d > 0 ? C.warn : C.ok} sub={erros.e + erros.d === 0 ? 'interface limpa' : erros.txt} title={erros.txt} />
             )}
           </div>
 
-          {/* Sempre uma única interface: métricas + gráfico no padrão Grafana */}
-          <FocusedView side={focus} speed={data.linkSpeed} semErros={publico} />
-          {(inHist || outHist) ? (
-            <div style={{ marginTop: 16 }}>
-              <TrafficChart inbound={inHist} outbound={outHist} speed={data.linkSpeed} title={focus.iface ? `${focus.label} · ${focus.iface}` : focus.label} />
+          {/* ── gráfico ── */}
+          <section style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: estreito ? '10px 10px 12px' : '12px 14px 14px', minWidth: 0 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              {temPotencia
+                ? <Segmentos C={C} rotulo="O que mostrar" valor={vista} onChange={(v) => { setVista(v); setAproximado(false); }}
+                  opcoes={[{ label: 'Tráfego', value: 'trafego' }, { label: 'Potência óptica', value: 'potencia' }]} />
+                : <Rotulo C={C}>Tráfego</Rotulo>}
+              {vista === 'trafego' && busca && (
+                <Segmentos C={C} rotulo="Período do gráfico" valor={editandoLivre ? 'livre' : janela} onChange={escolheJanela} opcoes={JANELAS} />
+              )}
             </div>
-          ) : (
-            <div style={emptyChart}>
-              <div style={{ fontSize: 26, marginBottom: 6 }}>📈</div>
-              <div>Sem histórico para exibir</div>
-              <div style={{ fontSize: 11, marginTop: 4, color: '#94a3b8' }}>
-                Configure os bindings de tráfego desta interface no modo edição.
+            {vista === 'trafego' && editandoLivre && busca && (
+              <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12.5, color: C.muted }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>De <input type="datetime-local" value={deTxt} onChange={(e) => setDeTxt(e.target.value)} style={campo} /></label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>até <input type="datetime-local" value={ateTxt} onChange={(e) => setAteTxt(e.target.value)} style={campo} /></label>
+                <button type="button" disabled={!livreValido} style={botao(livreValido)} onClick={() => { setLivre({ de: deMs, ate: ateMs }); setJanela('livre'); }}>Mostrar</button>
+                {!livreValido && <span style={{ color: C.warn }}>o fim precisa ser depois do início</span>}
               </div>
+            )}
+            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6, minHeight: 22, fontSize: 11.5, color: C.muted }}>
+              <span>
+                {vista === 'potencia' ? 'Rx e Tx em dBm, com os limiares do transceiver'
+                  : amostragem !== undefined ? `amostragem de ${fmtAmostragem(amostragem)}${pico ? ' · linha tracejada = pico de cada bloco' : ''}` : ''}
+              </span>
+              {aproximado
+                ? <button type="button" onClick={() => setResetar((n) => n + 1)} style={botao()}>↺ voltar ao período inteiro</button>
+                : !TOQUE && <span>arraste no gráfico para aproximar · duplo clique volta</span>}
             </div>
-          )}
+            <div style={{ marginTop: 4, minWidth: 0 }}>{corpoGrafico}</div>
+            {legenda}
+          </section>
+
+          {/* ── óptica ── */}
+          {optica && <BlocoOptica o={optica} nota={cartao ? notaHerdada(cartao) : undefined} C={C} estreito={estreito} />}
         </div>
-        )}
       </div>
     </div>,
     document.body
   );
 };
 
-/** O cartão traz moldura própria (borda, fundo e espaçamento): dentro do modal
- *  parecia um modal dentro do modal. Aqui o quadro do modal é a moldura. Sem
- *  editar o cartão (cópia fiel): só neutraliza o <section> raiz dele — se a
- *  origem mudar esse elemento, volta a moldura dupla, nada quebra. */
-const semMoldura = css`
-  & > section {
-    border: none;
-    padding: 0;
-    background: transparent;
-  }
-`;
+const TOQUE = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
 
-/** Por que o status é o que é — a mesma frase do hover no mapa. */
-const Causa: React.FC<{ texto: string; cor: string; corTexto: string }> = ({ texto, cor, corTexto }) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, fontSize: 12, color: corTexto }}>
-    <span style={{ width: 8, height: 8, borderRadius: '50%', background: cor, flex: 'none' }} />
-    {texto}
+const Vazio: React.FC<{ C: Cores; altura: number; k?: K; title?: string; children: React.ReactNode }> = ({ C, altura, k, title, children }) => (
+  <div title={title} style={{ height: altura, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 12, boxSizing: 'border-box',
+    fontSize: 12.5, color: k ? C[k] : C.muted, border: `1px dashed ${C.border}`, borderRadius: 10, overflowWrap: 'anywhere', overflow: 'hidden' }}>
+    {children}
   </div>
 );
-
-/** Visão focada numa única interface (estilo "detalhamento da interface"). */
-const FocusedView: React.FC<{ side: SideInfo; speed?: number; semErros?: boolean }> = ({ side, speed, semErros }) => {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* Inbound / Outbound / Speed / Erros */}
-      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${semErros ? 3 : 4}, 1fr)`, gap: 10 }}>
-        <Metric label="↓ Inbound" value={formatBitsPerSec(side.inbound)} color={IN_COLOR} big />
-        <Metric label="↑ Outbound" value={formatBitsPerSec(side.outbound)} color={OUT_COLOR} big />
-        <Metric label="Speed" value={speed !== undefined ? formatBitsPerSec(speed) : '—'} color="#cbd5e1" big />
-        {!semErros && (
-          <Metric label="Erros / Descartes" value={side.errors !== undefined ? String(side.errors) : '0'} color={side.errors && side.errors > 0 ? '#ef4444' : '#22c55e'} big />
-        )}
-      </div>
-
-      {/* Endereços IP (IPv4 em cima, IPv6 embaixo) */}
-      {side.ip && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <div style={{ background: '#0b1220', border: '1px solid #33415580', borderRadius: 8, padding: '10px 12px' }}>
-            <div style={{ fontSize: 10.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>Endereços IP</div>
-            {/* Normalizado, mas NUNCA abreviado: aqui sobra espaço e é onde o
-                operador vem buscar o endereço inteiro pra copiar. */}
-            {splitIps(side.ip).map((addr, i) => (
-              <div key={i} style={{ marginTop: 4, color: '#cbd5e1', fontSize: i === 0 ? 15 : 13, fontWeight: 700, fontFamily: 'monospace', wordBreak: 'break-all' }}>
-                {canonicalizeIpv6(addr)}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* DOM Fibra + módulo (se houver) */}
-      {(hasDom(side) || side.module) && (
-        <div style={{ background: '#0b1220', border: '1px solid #1e293b', borderRadius: 8, padding: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#a855f7' }}>🧬 Diagnóstico Óptico (DOM)</span>
-            {side.module && (
-              <span style={{ fontSize: 11, color: '#94a3b8', fontFamily: 'monospace' }}>
-                {[side.module.model, side.module.serial && `SN ${side.module.serial}`, side.module.mediaType]
-                  .filter(Boolean).join(' · ')}
-              </span>
-            )}
-          </div>
-          {hasDom(side) && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-              <OpticField label="Tx Power" value={side.domTx} level={evalOptical(side.domTx, txThresholds(side.optics))} range={formatRange(txThresholds(side.optics))} identity="#4ade80" />
-              <OpticField label="Rx Power" value={side.domRx} level={evalOptical(side.domRx, rxThresholds(side.optics))} range={formatRange(rxThresholds(side.optics))} identity="#60a5fa" />
-              <Field label="Temperatura" value={side.domTemp !== undefined ? `${side.domTemp.toFixed(1)} °C` : '—'} mono />
-              <Field label="Voltagem" value={side.domVolt !== undefined ? `${side.domVolt.toFixed(2)} V` : '—'} mono />
-              <Field label="Bias (laser)" value={side.domBias !== undefined ? `${side.domBias.toFixed(2)} mA` : '—'} mono />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
-
-/** Potência óptica com avaliação pelo limiar real da interface: cor por nível
- *  (alarm vermelho / warn amarelo / normal = cor de identidade) + faixa. */
-const OpticField: React.FC<{
-  label: string;
-  value?: number;
-  level?: OpticalLevel;
-  range?: string;
-  identity: string;
-}> = ({ label, value, level, range, identity }) => (
-  <div>
-    <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-      {label}{level === 'warn' || level === 'alarm' ? ' ⚠' : ''}
-    </div>
-    <div style={{ marginTop: 2, fontFamily: 'monospace', fontSize: 13, fontWeight: 600, color: level === 'alarm' ? '#ef4444' : level === 'warn' ? '#facc15' : identity }}>
-      {value !== undefined ? `${value.toFixed(2)} dBm` : '—'}
-    </div>
-    {range && <div style={{ fontSize: 9.5, color: '#94a3b8', marginTop: 1 }}>faixa: {range}</div>}
-  </div>
-);
-
-/** Cartão de métrica reutilizável (estilo do print de referência). bar = 0..100 opcional. */
-const Metric: React.FC<{ label: string; value: string; color: string; big?: boolean; mono?: boolean; bar?: number }> = ({ label, value, color, big, mono, bar }) => (
-  <div style={{ background: '#0b1220', border: `1px solid ${color}33`, borderRadius: 8, padding: big ? '12px 14px' : '10px 12px' }}>
-    <div style={{ fontSize: 10.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>{label}</div>
-    <div style={{ marginTop: 4, color, fontSize: big ? 19 : 15, fontWeight: 700, fontFamily: 'monospace', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</div>
-    {bar !== undefined && (
-      <div style={{ height: 4, background: '#1e293b', borderRadius: 2, overflow: 'hidden', marginTop: 6 }}>
-        <div style={{ width: `${Math.min(100, Math.max(0, bar))}%`, height: '100%', background: color }} />
-      </div>
-    )}
-  </div>
-);
-
-/** Marcador de legenda estilo Grafana (segmento de linha, não bolinha). */
-const legendMark = (c: string): React.CSSProperties => ({
-  display: 'inline-block', width: 13, height: 3, background: c, borderRadius: 2,
-  marginRight: 6, verticalAlign: 'middle',
-});
-
-/** Gráfico estilo time series do Grafana: ticks redondos nos dois eixos,
- *  crosshair com tooltip de valores no hover, legenda com "último". */
-const TrafficChart: React.FC<{ inbound?: BindingSeries; outbound?: BindingSeries; speed?: number; title: string }> = ({ inbound, outbound, speed, title }) => {
-  const [hover, setHover] = React.useState<{
-    vx: number; pxLeft: number; flip: boolean; label: string; inV?: number; outV?: number;
-  } | null>(null);
-
-  const W = 580, H = 210, PT = 10, PB = 30, PR = 12, PL = 60;
-  const all = [...(inbound?.values ?? []), ...(outbound?.values ?? [])];
-  if (all.length === 0) return null;
-  const tAll = [...(inbound?.times ?? []), ...(outbound?.times ?? [])];
-  const peak = Math.max(...all) || 1;
-  const vMax = niceCeil(peak * 1.05); // teto redondo → rótulos limpos no eixo
-  const tMin = Math.min(...tAll);
-  const tMax = Math.max(...tAll);
-  const span = Math.max(1, tMax - tMin);
-  const px = (t: number) => PL + ((t - tMin) / span) * (W - PL - PR);
-  const py = (v: number) => H - PB - (v / vMax) * (H - PT - PB);
-  const line = (s?: BindingSeries) =>
-    s && s.values.length
-      ? s.values.map((v, i) => `${i ? 'L' : 'M'} ${px(s.times[i]).toFixed(1)} ${py(v).toFixed(1)}`).join(' ')
-      : '';
-  const area = (s?: BindingSeries) =>
-    s && s.values.length
-      ? `${line(s)} L ${px(s.times[s.times.length - 1]).toFixed(1)} ${H - PB} L ${px(s.times[0]).toFixed(1)} ${H - PB} Z`
-      : '';
-  const fmtT = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-  // Eixo Y: valores em passos redondos (250 Mb/s, 500 Mb/s...) — estilo Grafana
-  const yStep = niceStep(vMax / 5);
-  const yVals: number[] = [];
-  for (let i = 0; i * yStep <= vMax * 1.001; i++) yVals.push(i * yStep);
-
-  // Eixo X: horários redondos (múltiplos de 1/2/5/15/30 min...)
-  const MIN = 60000;
-  const ladder = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440].map((m) => m * MIN);
-  const xStep = ladder.find((s) => s >= span / 6) ?? ladder[ladder.length - 1];
-  const xVals: number[] = [];
-  for (let t = Math.ceil(tMin / xStep) * xStep; t <= tMax; t += xStep) xVals.push(t);
-
-  const speedFits = speed !== undefined && speed <= vMax;
-  const last = (s?: BindingSeries) => (s && s.values.length ? s.values[s.values.length - 1] : undefined);
-  const nearest = (s: BindingSeries | undefined, t: number): number | undefined => {
-    if (!s || !s.times.length) return undefined;
-    let best = 0, bd = Infinity;
-    for (let i = 0; i < s.times.length; i++) {
-      const d = Math.abs(s.times[i] - t);
-      if (d < bd) { bd = d; best = i; }
-    }
-    return s.values[best];
-  };
-
-  // Crosshair: converte a posição do mouse (px renderizados) pra coordenada do viewBox
-  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relPx = e.clientX - rect.left;
-    const vx = (relPx / rect.width) * W;
-    if (vx < PL || vx > W - PR) { setHover(null); return; }
-    const t = tMin + ((vx - PL) / (W - PL - PR)) * span;
-    setHover({
-      vx,
-      pxLeft: relPx,
-      flip: relPx > rect.width * 0.58,
-      label: new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      inV: nearest(inbound, t),
-      outV: nearest(outbound, t),
-    });
-  };
-
-  return (
-    <div style={{ border: '1px solid #1e293b', borderRadius: 8, background: 'rgba(15,23,42,0.6)', padding: '10px 12px' }}>
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>{title}</div>
-      <div style={{ position: 'relative' }}>
-        <svg
-          width="100%"
-          viewBox={`0 0 ${W} ${H}`}
-          style={{ display: 'block', cursor: 'crosshair' }}
-          onMouseMove={onMove}
-          onMouseLeave={() => setHover(null)}
-        >
-          {/* Grade horizontal + rótulos Y */}
-          {yVals.map((yv) => (
-            <g key={`y${yv}`}>
-              <line x1={PL} x2={W - PR} y1={py(yv)} y2={py(yv)} stroke="rgba(255,255,255,0.06)" />
-              <text x={PL - 6} y={py(yv) + 3} textAnchor="end" fontSize={9.5} fill="#94a3b8" fontFamily="monospace">{fmtAxisBps(yv)}</text>
-            </g>
-          ))}
-          {/* Grade vertical + rótulos X (horários redondos) */}
-          {xVals.map((t) => (
-            <g key={`x${t}`}>
-              <line x1={px(t)} x2={px(t)} y1={PT} y2={H - PB} stroke="rgba(255,255,255,0.04)" />
-              <text x={px(t)} y={H - PB + 13} textAnchor="middle" fontSize={9.5} fill="#94a3b8" fontFamily="monospace">{fmtT(t)}</text>
-            </g>
-          ))}
-          {/* Áreas + linhas (verde inbound ao fundo, azul outbound por cima) */}
-          {/* Só o inbound recebe preenchimento: com as duas áreas pintadas as
-              curvas se embolavam. Sem fill, a linha do outbound corre POR CIMA
-              da área verde e as duas leituras ficam separáveis num relance. */}
-          {inbound && <path d={area(inbound)} fill="rgba(34,197,94,0.25)" />}
-          {inbound && <path d={line(inbound)} fill="none" stroke={IN_COLOR} strokeWidth={3} />}
-          {outbound && <path d={line(outbound)} fill="none" stroke={OUT_COLOR} strokeWidth={3} />}
-          {speedFits && (
-            <line x1={PL} x2={W - PR} y1={py(speed!)} y2={py(speed!)} stroke="#94a3b8" strokeWidth={1} strokeDasharray="6 5" />
-          )}
-          {/* Eixo base */}
-          <line x1={PL} x2={W - PR} y1={H - PB} y2={H - PB} stroke="rgba(255,255,255,0.15)" />
-          {/* Crosshair */}
-          {hover && (
-            <g style={{ pointerEvents: 'none' }}>
-              <line x1={hover.vx} x2={hover.vx} y1={PT} y2={H - PB} stroke="#94a3b8" strokeWidth={0.8} />
-              {hover.inV !== undefined && <circle cx={hover.vx} cy={py(hover.inV)} r={3.2} fill={IN_COLOR} stroke="#0b1220" strokeWidth={1} />}
-              {hover.outV !== undefined && <circle cx={hover.vx} cy={py(hover.outV)} r={3.2} fill={OUT_COLOR} stroke="#0b1220" strokeWidth={1} />}
-            </g>
-          )}
-        </svg>
-        {/* Tooltip do crosshair (estilo Grafana) */}
-        {hover && (
-          <div
-            style={{
-              position: 'absolute', top: 6, left: hover.pxLeft,
-              transform: hover.flip ? 'translateX(calc(-100% - 10px))' : 'translateX(10px)',
-              background: '#1b2537', border: '1px solid #334155', borderRadius: 6,
-              padding: '7px 10px', pointerEvents: 'none', minWidth: 158, zIndex: 5,
-              boxShadow: '0 6px 18px rgba(0,0,0,0.5)',
-            }}
-          >
-            <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 600, marginBottom: 5 }}>{hover.label}</div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14, fontSize: 11 }}>
-              <span style={{ color: '#94a3b8' }}><span style={legendMark(IN_COLOR)} />Inbound</span>
-              <span style={{ color: '#e2e8f0', fontFamily: 'monospace' }}>{formatBitsPerSec(hover.inV)}</span>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 14, fontSize: 11, marginTop: 3 }}>
-              <span style={{ color: '#94a3b8' }}><span style={legendMark(OUT_COLOR)} />Outbound</span>
-              <span style={{ color: '#e2e8f0', fontFamily: 'monospace' }}>{formatBitsPerSec(hover.outV)}</span>
-            </div>
-          </div>
-        )}
-      </div>
-      {/* Legenda com último valor */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', fontSize: 11, color: '#94a3b8', marginTop: 8, paddingLeft: 4 }}>
-        <span><span style={legendMark(IN_COLOR)} />Inbound <span style={{ color: '#94a3b8' }}>último:</span> <span style={{ color: '#e2e8f0', fontFamily: 'monospace' }}>{formatBitsPerSec(last(inbound))}</span></span>
-        <span><span style={legendMark(OUT_COLOR)} />Outbound <span style={{ color: '#94a3b8' }}>último:</span> <span style={{ color: '#e2e8f0', fontFamily: 'monospace' }}>{formatBitsPerSec(last(outbound))}</span></span>
-        {speed !== undefined && <span><span style={{ color: '#94a3b8' }}>– –</span> Speed <span style={{ color: '#e2e8f0', fontFamily: 'monospace' }}>{formatBitsPerSec(speed)}</span></span>}
-      </div>
-    </div>
-  );
-};
-
-const Field: React.FC<{ label: string; value: string; mono?: boolean; color?: string }> = ({ label, value, mono, color }) => (
-  <div>
-    <div style={{ fontSize: 11, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>{label}</div>
-    <div style={{ marginTop: 2, fontFamily: mono ? 'monospace' : 'inherit', color: color ?? '#e2e8f0', fontSize: mono ? 13 : 14, fontWeight: 600 }}>
-      {value}
-    </div>
-  </div>
-);
-
-const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
-  const map: Record<string, { bg: string; fg: string; label: string }> = {
-    up: { bg: '#14532d', fg: '#22c55e', label: 'UP' },
-    down: { bg: '#7f1d1d', fg: '#ef4444', label: 'DOWN' },
-    warning: { bg: '#78350f', fg: '#f59e0b', label: 'WARNING' },
-    unknown: { bg: '#334155', fg: '#cbd5e1', label: 'UNKNOWN' },
-  };
-  const s = map[status] ?? map.unknown;
-  return (
-    <span style={{ background: s.bg, color: s.fg, padding: '4px 12px', borderRadius: 5, fontSize: 11, fontWeight: 700, letterSpacing: 0.5 }}>
-      {s.label}
-    </span>
-  );
-};
-
-const UtilBadge: React.FC<{ pct: string; util: number }> = ({ pct, util }) => {
-  const color = util > 0.8 ? '#f59e0b' : util > 0.5 ? '#facc15' : '#22d3ee';
-  return (
-    <span style={{ background: '#1e293b', color, padding: '4px 12px', borderRadius: 5, fontSize: 11, fontWeight: 700, border: `1px solid ${color}50` }}>
-      {pct}% utilizado
-    </span>
-  );
-};
-
-const badgeNeutral: React.CSSProperties = {
-  background: '#1e293b', color: '#94a3b8', padding: '4px 12px', borderRadius: 5,
-  fontSize: 11, fontWeight: 600, border: '1px solid #334155',
-};
-const btnX: React.CSSProperties = {
-  background: 'transparent', color: '#94a3b8', border: '1px solid #334155',
-  borderRadius: 4, padding: '4px 10px', cursor: 'pointer', fontSize: 14,
-};
-const emptyChart: React.CSSProperties = {
-  marginTop: 16, padding: 14, border: '1px dashed #334155', borderRadius: 6,
-  background: 'rgba(30, 41, 59, 0.4)', textAlign: 'center', color: '#94a3b8', fontSize: 12,
-};

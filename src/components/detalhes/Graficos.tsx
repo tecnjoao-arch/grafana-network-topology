@@ -1,0 +1,244 @@
+// components/detalhes/Graficos.tsx — os gráficos do modal do link, em ECharts.
+//
+// Padrão CBPF (skill cbpf-grafana-dashboard): arrastar seleciona um trecho e
+// aproxima, duplo clique volta ao período inteiro, dica em pt-BR, linhas de
+// limite (capacidade; limiares do transceiver), a página rola por cima do
+// gráfico (sem dataZoom "inside", que prende a roda e o dedo) e, em tela de
+// toque, arrastar é rolar — sem seleção de trecho.
+//
+// A dica fica PRESA dentro do gráfico (confine): nada sai do quadro do modal.
+// Só os módulos usados entram no pacote, e o pacote todo só é baixado quando o
+// modal abre (sobDemanda.tsx).
+
+import React from 'react';
+import * as echarts from 'echarts/core';
+import { LineChart } from 'echarts/charts';
+import { BrushComponent, DataZoomComponent, GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
+import type { EChartsCoreOption } from 'echarts/core';
+import type { Amostras } from '../../cartao/types';
+import type { Direcao } from '../../cartao/utils/optica';
+import { formatBitsPerSec, formatCapacidade, niceCeil, fmtAxisBps } from '../../utils/format';
+
+echarts.use([LineChart, GridComponent, TooltipComponent, DataZoomComponent, MarkLineComponent, BrushComponent, CanvasRenderer]);
+
+/** As cores que o gráfico precisa, vindas do modal (tema claro/escuro). */
+export interface CoresGrafico {
+  texto: string;
+  suave: string;
+  grade: string;
+  fundoDica: string;
+  bordaDica: string;
+  entrada: string;
+  saida: string;
+  aviso: string;
+  critico: string;
+}
+
+const TOQUE = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** "13/12 14:05" — com o dia só quando o período passa de um dia. */
+function fmtHora(t: number, comDia: boolean, comSeg = false): string {
+  const d = new Date(t);
+  const h = `${pad2(d.getHours())}:${pad2(d.getMinutes())}${comSeg ? ':' + pad2(d.getSeconds()) : ''}`;
+  return comDia ? `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} ${h}` : h;
+}
+
+const marca = (c: string, linha = false) =>
+  `<span style="display:inline-block;width:12px;height:${linha ? 2 : 8}px;border-radius:2px;background:${c};margin-right:6px;vertical-align:middle"></span>`;
+
+const pares = (a?: Amostras, limpa?: (v: number) => number | null): Array<[number, number | null]> =>
+  a ? a.t.map((t, i) => [t, limpa ? limpa(a.v[i]) : a.v[i]]) : [];
+
+/** Monta o ECharts num div, refaz as opções quando mudam, aproxima por arraste
+ *  e avisa o modal quando o gráfico está aproximado (botão "desfazer zoom"). */
+function useEcharts(opcoes: EChartsCoreOption, onZoom?: (aproximado: boolean) => void, resetar?: number) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const graf = React.useRef<echarts.ECharts | null>(null);
+  const zoomCb = React.useRef(onZoom);
+  zoomCb.current = onZoom;
+
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const c = echarts.init(el, undefined, { renderer: 'canvas' });
+    graf.current = c;
+    const volta = () => {
+      c.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+      zoomCb.current?.(false);
+    };
+    if (!TOQUE) {
+      c.on('brushEnd', (p: any) => {
+        const area = p?.areas?.[0];
+        const r = area?.coordRange as [number, number] | undefined;
+        c.dispatchAction({ type: 'brush', areas: [] });
+        if (!r || Math.abs(r[1] - r[0]) < 1000) return;
+        c.dispatchAction({ type: 'dataZoom', startValue: Math.min(r[0], r[1]), endValue: Math.max(r[0], r[1]) });
+        zoomCb.current?.(true);
+      });
+    }
+    c.getZr().on('dblclick', volta);
+    const ro = new ResizeObserver(() => c.resize());
+    ro.observe(el);
+    return () => { ro.disconnect(); c.dispose(); graf.current = null; };
+  }, []);
+
+  React.useEffect(() => {
+    const c = graf.current;
+    if (!c) return;
+    c.setOption(opcoes, { notMerge: true, lazyUpdate: true });
+    // O arraste: brush de linha no eixo X, sempre ligado (sem a barra de
+    // ferramentas). No toque fica desligado: arrastar rola a página.
+    if (!TOQUE) {
+      c.dispatchAction({ type: 'takeGlobalCursor', key: 'brush', brushOption: { brushType: 'lineX', brushMode: 'single' } });
+    }
+  }, [opcoes]);
+
+  React.useEffect(() => {
+    if (resetar === undefined || !graf.current) return;
+    graf.current.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+    zoomCb.current?.(false);
+  }, [resetar]);
+
+  return ref;
+}
+
+const base = (k: CoresGrafico, comDia: boolean, fmtY: (v: number) => string, min?: number, max?: number) => ({
+  animation: false,
+  grid: { left: 8, right: 14, top: 14, bottom: 6, containLabel: true },
+  xAxis: {
+    type: 'time',
+    axisLine: { lineStyle: { color: k.grade } },
+    axisTick: { show: false },
+    splitLine: { show: false },
+    axisLabel: { color: k.suave, fontSize: 11, hideOverlap: true, formatter: (v: number) => fmtHora(v, comDia) },
+  },
+  yAxis: {
+    type: 'value', min, max, splitNumber: 4,
+    axisLabel: { color: k.suave, fontSize: 11, formatter: fmtY },
+    splitLine: { lineStyle: { color: k.grade } },
+  },
+  dataZoom: [{ type: 'slider', show: false, xAxisIndex: 0, filterMode: 'none' }],
+  brush: { toolbox: [], xAxisIndex: 0, brushStyle: { color: 'rgba(88,166,255,.15)', borderColor: 'rgba(88,166,255,.6)', borderWidth: 1 } },
+  tooltip: {
+    trigger: 'axis', confine: true, backgroundColor: k.fundoDica, borderColor: k.bordaDica, borderWidth: 1,
+    textStyle: { color: k.texto, fontSize: 12 }, extraCssText: 'box-shadow:0 6px 18px rgba(0,0,0,.35);border-radius:8px;',
+    axisPointer: { type: 'line', lineStyle: { color: k.suave, width: 1 } },
+  },
+});
+
+// ─────────────────────────────────────────────────────────────── tráfego
+
+export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura, onZoom, resetar }: {
+  rx?: Amostras; tx?: Amostras; rxPico?: Amostras; txPico?: Amostras; speed?: number;
+  cores: CoresGrafico; altura: number; onZoom?: (z: boolean) => void; resetar?: number;
+}) {
+  const opcoes = React.useMemo<EChartsCoreOption>(() => {
+    const todos = [rx, tx, rxPico, txPico].flatMap((a) => (a ? a.v : []));
+    const ts = [rx, tx].flatMap((a) => (a && a.t.length ? [a.t[0], a.t[a.t.length - 1]] : []));
+    const comDia = ts.length > 0 && Math.max(...ts) - Math.min(...ts) > 20 * 3600e3;
+    const pico = Math.max(0, ...todos);
+    // Teto redondo; a capacidade não empurra o topo (980 Mb/s num link de 1 Gb
+    // não vira escala de 2 Gb/s) — a mesma regra do cartão.
+    let topo = niceCeil((pico || 1) * 1.05);
+    if (speed && pico <= speed && topo > speed) topo = speed;
+    const capVisivel = !!speed && speed <= topo;
+    const pct = (v?: number | null) => (speed && v != null ? ` <span style="color:${k.suave}">(${((v / speed) * 100).toFixed(1).replace('.', ',')}%)</span>` : '');
+    const linha = (nome: string, cor: string, dados: Array<[number, number | null]>, extra: object = {}) => ({
+      name: nome, type: 'line', data: dados, showSymbol: false, symbol: 'circle', symbolSize: 5,
+      lineStyle: { color: cor, width: 2 }, itemStyle: { color: cor }, emphasis: { disabled: true }, ...extra,
+    });
+    const series: any[] = [
+      linha('↓ Entrada', k.entrada, pares(rx), {
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: k.entrada + '55' }, { offset: 1, color: k.entrada + '08' }]) },
+        markLine: capVisivel ? {
+          silent: true, symbol: 'none',
+          lineStyle: { color: k.suave, type: [6, 5], width: 1 },
+          label: { position: 'insideEndTop', color: k.suave, fontSize: 11, formatter: `capacidade ${formatCapacidade(speed).replace('/s', '')}` },
+          data: [{ yAxis: speed }],
+        } : undefined,
+      }),
+      linha('↑ Saída', k.saida, pares(tx)),
+    ];
+    // Pico de cada bloco (só nas janelas longas): linha fina e clara acima da média.
+    if (rxPico) series.push(linha('pico ↓', k.entrada, pares(rxPico), { lineStyle: { color: k.entrada, width: 1, opacity: 0.45, type: [3, 3] } }));
+    if (txPico) series.push(linha('pico ↑', k.saida, pares(txPico), { lineStyle: { color: k.saida, width: 1, opacity: 0.45, type: [3, 3] } }));
+    const b = base(k, comDia, fmtAxisBps, 0, topo);
+    return {
+      ...b,
+      tooltip: {
+        ...b.tooltip,
+        formatter: (ps: any[]) => {
+          if (!ps?.length) return '';
+          const t = ps[0].value[0] as number;
+          const linhas = ps.map((p) => {
+            const v = p.value[1] as number | null;
+            const ehPico = String(p.seriesName).startsWith('pico');
+            return `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:3px">
+              <span>${marca(p.color, ehPico)}${p.seriesName}</span>
+              <b style="font-variant-numeric:tabular-nums">${formatBitsPerSec(v ?? undefined)}${ehPico ? '' : pct(v)}</b></div>`;
+          }).join('');
+          return `<div style="font-weight:600;margin-bottom:2px">${new Date(t).toLocaleString('pt-BR')}</div>${linhas}`;
+        },
+      },
+      series,
+    };
+  }, [rx, tx, rxPico, txPico, speed, k]);
+  const ref = useEcharts(opcoes, onZoom, resetar);
+  return <div ref={ref} style={{ width: '100%', height: altura }} role="img" aria-label="Tráfego de entrada e saída da interface ao longo do tempo" />;
+}
+
+// ─────────────────────────────────────────────────────────────── potência
+
+/** -40/-99 = sem luz (LOS) e -60 = lane fora: valores-sentinela, não medida.
+ *  No gráfico viram lacuna — senão a escala desceria até -99. */
+const semSentinela = (v: number): number | null => (v === -40 || v === -99 || v === -60 ? null : v);
+
+export function GraficoPotencia({ rx, tx, cores: k, altura, onZoom, resetar }: {
+  rx?: Direcao; tx?: Direcao; cores: CoresGrafico; altura: number; onZoom?: (z: boolean) => void; resetar?: number;
+}) {
+  const opcoes = React.useMemo<EChartsCoreOption>(() => {
+    const dR = pares(rx?.serie, semSentinela), dT = pares(tx?.serie, semSentinela);
+    const vals = [...dR, ...dT].map((p) => p[1]).filter((v): v is number => v != null);
+    // Limiares do Rx (o que costuma alarmar) como linhas; os do Tx só se não houver Rx.
+    const lim = rx?.al !== undefined ? rx : tx;
+    const marcas = lim ? ([['al', 'alarm low', k.critico], ['wl', 'warn low', k.aviso], ['wh', 'warn high', k.aviso], ['ah', 'alarm high', k.critico]] as const)
+      .filter(([c]) => lim[c] !== undefined)
+      .map(([c, rot, cor]) => ({ yAxis: lim[c] as number, lineStyle: { color: cor, type: [6, 5], width: 1 }, label: { formatter: `${rot} ${(lim[c] as number).toFixed(1)}`, color: cor } })) : [];
+    // A escala cobre os valores e os limiares de baixo (alarm/warn low); os de
+    // cima só se estiverem perto, senão achatariam a curva.
+    const todos = [...vals, ...marcas.map((m) => m.yAxis)];
+    const min = todos.length ? Math.floor(Math.min(...todos) - 1) : undefined;
+    const max = vals.length ? Math.ceil(Math.max(...vals, ...(lim?.wh !== undefined && lim.wh < Math.max(...vals) + 4 ? [lim.wh] : [])) + 1) : undefined;
+    const ts = [...dR, ...dT].map((p) => p[0]);
+    const comDia = ts.length > 1 && Math.max(...ts) - Math.min(...ts) > 20 * 3600e3;
+    const linha = (nome: string, cor: string, dados: Array<[number, number | null]>, extra: object = {}) => ({
+      name: nome, type: 'line', data: dados, showSymbol: false, connectNulls: false,
+      lineStyle: { color: cor, width: 2 }, itemStyle: { color: cor }, emphasis: { disabled: true }, ...extra,
+    });
+    const b = base(k, comDia, (v: number) => `${v} dBm`, min, max);
+    return {
+      ...b,
+      tooltip: {
+        ...b.tooltip,
+        formatter: (ps: any[]) => {
+          if (!ps?.length) return '';
+          const t = ps[0].value[0] as number;
+          return `<div style="font-weight:600;margin-bottom:2px">${new Date(t).toLocaleString('pt-BR')}</div>` + ps.map((p) =>
+            `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:3px"><span>${marca(p.color)}${p.seriesName}</span>
+              <b>${p.value[1] == null ? 'sem luz / sem medida' : (p.value[1] as number).toFixed(2).replace('.', ',') + ' dBm'}</b></div>`).join('');
+        },
+      },
+      series: [
+        linha('Rx (recebida)', k.saida, dR, marcas.length ? {
+          markLine: { silent: true, symbol: 'none', label: { position: 'insideEndTop', fontSize: 11 }, data: marcas },
+        } : {}),
+        linha('Tx (enviada)', k.entrada, dT),
+      ],
+    };
+  }, [rx, tx, k]);
+  const ref = useEcharts(opcoes, onZoom, resetar);
+  return <div ref={ref} style={{ width: '100%', height: altura }} role="img" aria-label="Potência óptica recebida e enviada ao longo do tempo" />;
+}

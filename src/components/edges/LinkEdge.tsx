@@ -583,7 +583,8 @@ export const LinkEdge: React.FC<Props> = ({ id, source, target, data, selected }
             tx={data.sourceTrafficUp}
             rx={data.sourceTrafficDown}
             speed={data.linkSpeed}
-            dco={!!data.dco}
+            // Público: sem o selo DCO (só tráfego e a velocidade do link — pedido do João, 13/12/2026)
+            dco={!publico && !!data.dco}
             domTx={data.sourceDomTxPower}
             domRx={data.sourceDomRxPower}
             footer={publico ? 'speed' : (data.labelFooter ?? 'speed')}
@@ -615,7 +616,8 @@ export const LinkEdge: React.FC<Props> = ({ id, source, target, data, selected }
             tx={data.targetTrafficUp}
             rx={data.targetTrafficDown}
             speed={data.linkSpeed}
-            dco={!!data.dco}
+            // Público: sem o selo DCO (só tráfego e a velocidade do link — pedido do João, 13/12/2026)
+            dco={!publico && !!data.dco}
             domTx={data.targetDomTxPower}
             domRx={data.targetDomRxPower}
             footer={publico ? 'speed' : (data.labelFooter ?? 'speed')}

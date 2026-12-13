@@ -88,7 +88,8 @@ export const LinkTooltip: React.FC<Props> = ({ data, sourceLabel, targetLabel, s
         <div style={{ fontSize: 10.5, color: pal.textMuted, marginTop: 2 }}>↔ {s.other}</div>
         {/* Por que está nessa cor. "Sem coleta" e "série não encontrada" pedem
             reações opostas — sem o motivo, o operador só vê vermelho. */}
-        {data.statusDetail && (
+        {/* Público: só tráfego e histórico (pedido do João, 13/12/2026) */}
+        {!publico && data.statusDetail && (
           <div style={{ fontSize: 10.5, color: pal.statusText[status], marginTop: 4, fontWeight: 600 }}>
             {data.statusDetail}
           </div>

@@ -1413,7 +1413,7 @@ const TopologyInner: React.FC<InnerProps> = ({
             pal={pal}
             downColor={options.downColor ?? DEFAULT_OPTIONS.downColor}
             itens={options.legendItems}
-            dco={topology.edges.some((e) => e.data?.dco)}
+            dco={!publico && topology.edges.some((e) => e.data?.dco)}
             // Recolhida (botão "Legenda") sempre que o mapa não é grande: aberta, ela cobria
             // um pedaço grande do desenho em notebook, tablet e no link público com autofit.
             compacta={width < 1200 || height < 700}

@@ -27,6 +27,7 @@
     "webpack-cli": "^5.1.4"
   },
   "dependencies": {
-    "@xyflow/react": "^12.3.0"
+    "@xyflow/react": "^12.3.0",
+    "echarts": "^6.1.0"
   }
 }
