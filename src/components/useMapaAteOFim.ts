@@ -55,16 +55,34 @@ const ATRIBUTO_GRADE = 'data-mapa-ate-o-fim-grade';
  *  alças do modo edição entram e saem) */
 const DO_ITEM: MutationObserverInit = { attributes: true, attributeFilter: ['style'], childList: true };
 
+/** Quanto a página do Grafana é mais alta que a tela por causa da barra do
+ *  navegador. No Android (e no Safari) o Grafana monta a página com 100vh, que
+ *  é a altura da tela SEM a barra; com a barra à mostra a página rola essa
+ *  diferença, com ou sem o mapa. Medido num Android (aba aberta de outro app,
+ *  barra que não some): tela de 787 px, página de 843 — 56 px de rolagem que não
+ *  são do mapa. Sem descontar isso, o mapa encolhia 56 px e ficava um buraco
+ *  embaixo. No computador é 0. */
+function folgaDaBarra(): number {
+  const sonda = document.createElement('div');
+  sonda.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100vh;visibility:hidden;pointer-events:none';
+  document.body.appendChild(sonda);
+  const h = sonda.getBoundingClientRect().height;
+  sonda.remove();
+  return Math.max(0, Math.round(h - window.innerHeight));
+}
+
 /** Quanto o conteúdo passa do que cabe, no pior dos contêineres que rolam do
  *  painel até a página inteira. Não basta a área do dashboard: no celular ela
  *  cresce junto com o conteúdo e quem rola é um contêiner de fora (medido:
- *  esticando 52 px a área continuava sem rolar e a página rolava 7 px). */
-function transbordo(de: HTMLElement): number {
+ *  esticando 52 px a área continuava sem rolar e a página rolava 7 px). Na
+ *  página inteira (documento e body) a folga da barra do navegador não conta. */
+function transbordo(de: HTMLElement, folga = 0): number {
   let pior = 0;
   for (let el: HTMLElement | null = de.parentElement; el; el = el.parentElement) {
     const oy = getComputedStyle(el).overflowY;
     if (oy === 'auto' || oy === 'scroll' || el === document.scrollingElement) {
-      pior = Math.max(pior, el.scrollHeight - el.clientHeight);
+      const pagina = el === document.scrollingElement || el === document.body || el === document.documentElement;
+      pior = Math.max(pior, el.scrollHeight - el.clientHeight - (pagina ? folga : 0));
     }
   }
   return pior;
@@ -126,17 +144,26 @@ export function useMapaAteOFim(raiz: React.RefObject<HTMLElement | null>): void 
       // pode estar rolada quando isto roda)
       const doc = area === document.scrollingElement;
       const caixa = area.getBoundingClientRect();
-      const topo = doc ? r.top + window.scrollY : r.top - caixa.top + area.scrollTop;
-      const visivel = doc ? window.innerHeight : Math.min(caixa.bottom, window.innerHeight) - Math.max(caixa.top, 0);
+      // Contas na página inteira (sem depender de onde ela está rolada), com o
+      // fim da tela onde o Grafana o põe: a tela mais a folga da barra do
+      // navegador. Rolando essa folga, o mapa termina no fim da tela.
+      // Só quando a área do dashboard vai mesmo até lá (o Grafana usou 100vh);
+      // se ela acaba no fim da tela visível, vale a tela visível.
+      const sy = window.scrollY;
+      const folgaBruta = soSobra || doc ? 0 : folgaDaBarra();
+      const folga = folgaBruta > 0 && caixa.bottom + sy >= window.innerHeight + folgaBruta - 2 ? folgaBruta : 0;
+      const fimDaTela = window.innerHeight + folga;
+      const topo = doc ? r.top + sy : r.top - caixa.top + area.scrollTop;
+      const visivel = doc ? fimDaTela : Math.min(caixa.bottom + sy, fimDaTela) - Math.max(caixa.top + sy, 0);
       if (visivel < ALTURA_MIN || topo < 0 || topo > visivel * TOPO_MAX) { solta(); return; }
       let alvo = Math.floor(visivel - MARGEM - topo);
 
       if (soSobra) {
         // Autofit no computador (como até a 0.4.0): só a sobra do
         // arredondamento, e só crescendo
-        if (transbordo(item) > 1 || alvo - r.height < 2 || alvo - r.height > SOBRA_MAX) { solta(); return; }
+        if (transbordo(item, folga) > 1 || alvo - r.height < 2 || alvo - r.height > SOBRA_MAX) { solta(); return; }
         fixa(alvo);
-        const passou = transbordo(item);
+        const passou = transbordo(item, folga);
         if (passou > 0) {
           alvo -= passou;
           fixa(alvo - r.height < 2 ? null : alvo);
@@ -157,7 +184,7 @@ export function useMapaAteOFim(raiz: React.RefObject<HTMLElement | null>): void 
       fixaAlvo();
       // Há um respiro embaixo do último painel (rodapé): o que passou do fim
       // vira rolagem — devolve.
-      const passou = transbordo(item);
+      const passou = transbordo(item, folga);
       if (passou > 0 && alvo > ALTURA_MIN) {
         alvo = Math.max(ALTURA_MIN, alvo - passou);
         fixaAlvo();
