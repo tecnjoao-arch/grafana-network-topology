@@ -389,7 +389,11 @@ function Regua({ d, C }: { d: Direcao; C: Cores }) {
 
 const ROT_AUX: Record<string, string> = { Temperature: 'Temperatura', Voltage: 'Tensão (Vcc)', Current: 'Bias do laser' };
 
-function BlocoOptica({ o, nota, C, estreito }: { o: OpticaCartao; nota?: string; C: Cores; estreito: boolean }) {
+function BlocoOptica({ o, nota, C, estreito, recebendo }: { o: OpticaCartao; nota?: string; C: Cores; estreito: boolean; recebendo: boolean }) {
+  // −40/−99 dBm nos DOIS sentidos (ou no Rx com tráfego entrando) não é falta de luz: é o transceiver que não
+  // informa a potência. Com luz faltando não passaria tráfego. Só o Rx em −40 com o Tx bom e nada entrando é LOS.
+  const sent = (v?: number) => v === -40 || v === -99;
+  const semMedida = sent(o.rx?.power) && (sent(o.tx?.power) || recebendo);
   const inv = o.inv;
   const nome = inv.modelo || inv.descricao;
   const desc = inv.modelo && inv.descricao && inv.descricao !== inv.modelo ? inv.descricao : '';
@@ -408,7 +412,12 @@ function BlocoOptica({ o, nota, C, estreito }: { o: OpticaCartao; nota?: string;
         )}
       </div>
       {nota && <div style={{ marginTop: 6, fontSize: 11.5, color: C.muted }}>{nota}</div>}
-      {o.semDom ? (
+      {!o.semDom && semMedida ? (
+        <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 12.5, color: C.muted }}>
+          <Pilula cor={C.na} k="na">SEM MEDIDA</Pilula>
+          <span>O transceiver não informa a potência (manda {String(o.rx?.power).replace('-', '−')} dBm, o valor de “sem leitura”){recebendo ? ', e a interface está recebendo tráfego' : ''} — não é falta de luz.</span>
+        </div>
+      ) : o.semDom ? (
         <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 12.5, color: C.muted }}>
           <Pilula cor={C.na} k="na">SEM DOM</Pilula>
           <span>{o.semDom === 'cobre' ? 'Transceptor de cobre/DAC — potência óptica não se aplica.'
@@ -531,7 +540,8 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const speed = cartao?.speed ?? data?.linkSpeed;
   const rxAgora = cartao ? cartao.rx : focus.inbound;
   const txAgora = cartao ? cartao.tx : focus.outbound;
-  const ips = publico ? [] : (cartao?.ip ?? splitIps(focus.ip).map(canonicalizeIpv6));
+  // Só o que parece endereço: o item de IP às vezes traz texto ("Sem IP").
+  const ips = publico ? [] : (cartao?.ip ?? splitIps(focus.ip).map(canonicalizeIpv6)).filter((ip) => /^[0-9a-f:.]+(\/\d+)?$/i.test(ip) && /[.:]/.test(ip));
   const via = cartao && !publico ? descricaoLink(cartao) : '';
   const remota = cartao && !publico ? pontaRemota(cartao) : '';
   const optica = publico ? undefined : cartao ? cartao.optica : opticaDosBindings(focus, series);
@@ -545,7 +555,9 @@ export const LinkDetailsModal: React.FC<Props> = ({
     rx: inHist ? { t: inHist.times, v: inHist.values } : undefined,
     tx: outHist ? { t: outHist.times, v: outHist.values } : undefined,
   };
-  const temPotencia = !!optica && !optica.semDom && !!(optica.rx?.serie || optica.tx?.serie);
+  // Série só com valores-sentinela (−40/−99/−60) não é medida: o gráfico sairia vazio.
+  const temValor = (d?: Direcao) => !!d?.serie && d.serie.v.some((v) => v !== -40 && v !== -99 && v !== -60);
+  const temPotencia = !!optica && !optica.semDom && (temValor(optica.rx) || temValor(optica.tx));
 
   // ── janela do gráfico (sob demanda, só desta interface) ───────────────
   const [vistaEscolhida, setVista] = React.useState<Vista>('trafego');
@@ -629,9 +641,15 @@ export const LinkDetailsModal: React.FC<Props> = ({
       columnGap: 22, rowGap: estreito ? 6 : 4, fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>
       {([['rx', '↓ Entrada', P.setaIn, rxAgora], ['tx', '↑ Saída', P.setaOut, txAgora]] as const).map(([d, rot, cor, val]) => {
         const r = resumo(serie?.[d], pico?.[d]);
-        const item = (t: string, v?: number) => (
-          <span style={{ whiteSpace: 'nowrap' }}><span style={{ color: C.muted, marginRight: 6 }}>{t}</span><b>{formatBitsPerSec(v)}</b></span>
-        );
+        const item = (t: string, v?: number) => {
+          // Acima da capacidade = erro de contador gravado no Zabbix, não tráfego de verdade.
+          const suspeito = !!speed && v !== undefined && v > speed * 1.05;
+          return (
+            <span style={{ whiteSpace: 'nowrap' }} title={suspeito ? 'Acima da capacidade do link: erro de contador gravado no Zabbix, não tráfego real.' : undefined}>
+              <span style={{ color: C.muted, marginRight: 6 }}>{t}</span><b style={{ color: suspeito ? C.warn : undefined }}>{formatBitsPerSec(v)}{suspeito ? ' ⚠' : ''}</b>
+            </span>
+          );
+        };
         const cel = [
           <span key="r" style={{ fontWeight: 700, color: cor, whiteSpace: 'nowrap' }}>{rot}</span>,
           <React.Fragment key="a">{item(rotuloUltimo, r.ultimo ?? val)}</React.Fragment>,
@@ -761,7 +779,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
           </section>
 
           {/* ── óptica ── */}
-          {optica && <BlocoOptica o={optica} nota={cartao ? notaHerdada(cartao) : undefined} C={C} estreito={estreito} />}
+          {optica && <BlocoOptica o={optica} nota={cartao ? notaHerdada(cartao) : undefined} C={C} estreito={estreito} recebendo={(rxAgora ?? 0) > 1000} />}
         </div>
       </div>
     </div>,

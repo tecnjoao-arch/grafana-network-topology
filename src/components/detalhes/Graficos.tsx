@@ -135,7 +135,10 @@ export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura
   cores: CoresGrafico; altura: number; onZoom?: (z: boolean) => void; resetar?: number;
 }) {
   const opcoes = React.useMemo<EChartsCoreOption>(() => {
-    const todos = [rx, tx, rxPico, txPico].flatMap((a) => (a ? a.v : []));
+    // Valor acima da capacidade é erro de contador gravado no Zabbix (ex.: 108 Gb/s num link de 100G): não entra
+    // na escala — senão um único ponto assim achata o gráfico inteiro. A linha passa do topo e é cortada.
+    const limite = speed ? speed * 1.05 : Infinity;
+    const todos = [rx, tx, rxPico, txPico].flatMap((a) => (a ? a.v.filter((v) => v <= limite) : []));
     const ts = [rx, tx].flatMap((a) => (a && a.t.length ? [a.t[0], a.t[a.t.length - 1]] : []));
     const comDia = ts.length > 0 && Math.max(...ts) - Math.min(...ts) > 20 * 3600e3;
     const pico = Math.max(0, ...todos);
