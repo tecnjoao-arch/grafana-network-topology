@@ -643,7 +643,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
         const r = resumo(serie?.[d], pico?.[d]);
         const item = (t: string, v?: number) => {
           // Acima da capacidade = erro de contador gravado no Zabbix, não tráfego de verdade.
-          const suspeito = !!speed && v !== undefined && v > speed * 1.05;
+          const suspeito = !!speed && v !== undefined && v > speed;
           return (
             <span style={{ whiteSpace: 'nowrap' }} title={suspeito ? 'Acima da capacidade do link: erro de contador gravado no Zabbix, não tráfego real.' : undefined}>
               <span style={{ color: C.muted, marginRight: 6 }}>{t}</span><b style={{ color: suspeito ? C.warn : undefined }}>{formatBitsPerSec(v)}{suspeito ? ' ⚠' : ''}</b>
