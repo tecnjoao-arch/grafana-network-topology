@@ -487,7 +487,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const estreito = largura < 640;
   const status: LinkStatus = data?.status ?? 'unknown';
   const est = ESTADO[status] ?? ESTADO.unknown;
-  // Público: só tráfego, histórico e a velocidade do link — sem estado, motivo nem DCO (pedido do João, 13/12/2026).
+  // Público: só tráfego, histórico e a velocidade do link — sem estado, motivo nem DCO.
   const corEstado = publico ? C.acc : C[est.k];
 
   const src = getSide(data, 'source', sourceLabel);
@@ -527,7 +527,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
 
   // ── o que mostrar ─────────────────────────────────────────────────────
   const iface = cartao ? cartao.iface : focus.iface;
-  // A velocidade do link aparece também no público (o João liberou: é a mesma dos cards do mapa).
+  // A velocidade do link aparece também no público (é a mesma dos cards do mapa).
   const speed = cartao?.speed ?? data?.linkSpeed;
   const rxAgora = cartao ? cartao.rx : focus.inbound;
   const txAgora = cartao ? cartao.tx : focus.outbound;
@@ -597,7 +597,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
   }), [escuro]); // eslint-disable-line react-hooks/exhaustive-deps
   const altura = estreito ? 200 : 250;
 
-  // Público: só períodos prefixados, para o visitante não pedir consultas grandes ao banco (pedido do João, 13/12/2026).
+  // Público: só períodos prefixados, para o visitante não pedir consultas grandes ao banco.
   const JANELAS: Array<{ label: string; value: Janela; title?: string }> = publico ? [
     { label: 'Agora', value: 'painel', title: 'A última hora' },
     { label: '1d', value: '24h', title: 'Último dia' }, { label: '7d', value: '7d', title: 'Últimos 7 dias' }, { label: '30d', value: '30d', title: 'Últimos 30 dias' },
