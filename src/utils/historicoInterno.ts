@@ -4,9 +4,8 @@
 // só o host e o item trocados, média e pico em dois pedidos), com UMA diferença: a resolução.
 //
 // O cartão pede sempre até 1000 pontos. Num ano isso dá blocos de 12 h, e o datasource junta as 12 tendências
-// horárias de cada bloco numa média — a de dia com a de madrugada. O pico das tardes some: em 13/12/2026, na
-// interface de 100G da saída para a RNP, a linha do ano chegava a 21 Gb/s, e o Zabbix (média de cada hora)
-// mostrava 34 Gb/s. "Não bate com o gráfico do Zabbix" (João).
+// horárias de cada bloco numa média — a de dia com a de madrugada. O pico das tardes some: numa interface de 100G,
+// a linha do ano chegava a 21 Gb/s e o Zabbix (média de cada hora) mostrava 34 Gb/s.
 //
 // Aqui o ponto nunca é maior que 1 hora, a tendência que o Zabbix guarda: num ano são ~8760 pontos por
 // sentido, que o ECharts desenha sem esforço e o datasource devolve em ~2 s. Até 10 mil pontos; acima disso
