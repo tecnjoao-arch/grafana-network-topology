@@ -12,7 +12,7 @@
       "small": "img/logo.svg",
       "large": "img/logo.svg"
     },
-    "version": "0.5.0",
+    "version": "0.5.1",
     "updated": "2026-12-12"
   },
   "dependencies": {
