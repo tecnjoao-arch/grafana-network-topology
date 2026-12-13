@@ -18,7 +18,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { Amostras } from '../../cartao/types';
 import type { Direcao } from '../../cartao/utils/optica';
-import { formatBitsPerSec, formatCapacidade, niceCeil, fmtAxisBps } from '../../utils/format';
+import { formatBitsPerSec, formatCapacidade, niceCeil, niceStep, fmtAxisBps } from '../../utils/format';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, DataZoomComponent, MarkLineComponent, BrushComponent, CanvasRenderer]);
 
@@ -51,31 +51,31 @@ const marca = (c: string, linha = false) =>
 const pares = (a?: Amostras, limpa?: (v: number) => number | null): Array<[number, number | null]> =>
   a ? a.t.map((t, i) => [t, limpa ? limpa(a.v[i]) : a.v[i]]) : [];
 
-/** Monta o ECharts num div, refaz as opções quando mudam, aproxima por arraste
- *  e avisa o modal quando o gráfico está aproximado (botão "desfazer zoom"). */
-function useEcharts(opcoes: EChartsCoreOption, onZoom?: (aproximado: boolean) => void, resetar?: number) {
+/** Trecho aproximado [início, fim] em ms; null = período inteiro. */
+export type Faixa = [number, number] | null;
+
+/** Monta o ECharts num div e mostra o trecho `faixa`, que quem manda é o modal: o arraste e o duplo clique
+ *  só PEDEM a troca (onFaixa). Assim os números embaixo do gráfico usam o mesmo trecho, e o zoom não se perde
+ *  quando o refresh do painel traz dados novos (as opções são refeitas e o trecho é reaplicado). */
+function useEcharts(opcoes: EChartsCoreOption, faixa?: Faixa, onFaixa?: (f: Faixa) => void) {
   const ref = React.useRef<HTMLDivElement>(null);
   const graf = React.useRef<echarts.ECharts | null>(null);
-  const zoomCb = React.useRef(onZoom);
-  zoomCb.current = onZoom;
+  const zoomCb = React.useRef(onFaixa);
+  zoomCb.current = onFaixa;
 
   React.useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const c = echarts.init(el, undefined, { renderer: 'canvas' });
     graf.current = c;
-    const volta = () => {
-      c.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
-      zoomCb.current?.(false);
-    };
+    const volta = () => zoomCb.current?.(null);
     if (!TOQUE) {
       c.on('brushEnd', (p: any) => {
         const area = p?.areas?.[0];
         const r = area?.coordRange as [number, number] | undefined;
         c.dispatchAction({ type: 'brush', areas: [] });
         if (!r || Math.abs(r[1] - r[0]) < 1000) return;
-        c.dispatchAction({ type: 'dataZoom', startValue: Math.min(r[0], r[1]), endValue: Math.max(r[0], r[1]) });
-        zoomCb.current?.(true);
+        zoomCb.current?.([Math.min(r[0], r[1]), Math.max(r[0], r[1])]);
       });
     }
     c.getZr().on('dblclick', volta);
@@ -93,18 +93,13 @@ function useEcharts(opcoes: EChartsCoreOption, onZoom?: (aproximado: boolean) =>
     if (!TOQUE) {
       c.dispatchAction({ type: 'takeGlobalCursor', key: 'brush', brushOption: { brushType: 'lineX', brushMode: 'single' } });
     }
-  }, [opcoes]);
-
-  React.useEffect(() => {
-    if (resetar === undefined || !graf.current) return;
-    graf.current.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
-    zoomCb.current?.(false);
-  }, [resetar]);
+    if (faixa) c.dispatchAction({ type: 'dataZoom', startValue: faixa[0], endValue: faixa[1] });
+  }, [opcoes, faixa]);
 
   return ref;
 }
 
-const base = (k: CoresGrafico, comDia: boolean, fmtY: (v: number) => string, min?: number, max?: number) => ({
+const base = (k: CoresGrafico, comDia: boolean, fmtY: (v: number) => string, min?: number, max?: number, intervalo?: number) => ({
   animation: false,
   grid: { left: 8, right: 14, top: 14, bottom: 6, containLabel: true },
   xAxis: {
@@ -115,7 +110,7 @@ const base = (k: CoresGrafico, comDia: boolean, fmtY: (v: number) => string, min
     axisLabel: { color: k.suave, fontSize: 11, hideOverlap: true, formatter: (v: number) => fmtHora(v, comDia) },
   },
   yAxis: {
-    type: 'value', min, max, splitNumber: 4,
+    type: 'value', min, max, splitNumber: 4, interval: intervalo,
     axisLabel: { color: k.suave, fontSize: 11, formatter: fmtY },
     splitLine: { lineStyle: { color: k.grade } },
   },
@@ -130,9 +125,9 @@ const base = (k: CoresGrafico, comDia: boolean, fmtY: (v: number) => string, min
 
 // ─────────────────────────────────────────────────────────────── tráfego
 
-export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura, onZoom, resetar }: {
+export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura, faixa, onFaixa }: {
   rx?: Amostras; tx?: Amostras; rxPico?: Amostras; txPico?: Amostras; speed?: number;
-  cores: CoresGrafico; altura: number; onZoom?: (z: boolean) => void; resetar?: number;
+  cores: CoresGrafico; altura: number; faixa?: Faixa; onFaixa?: (f: Faixa) => void;
 }) {
   const opcoes = React.useMemo<EChartsCoreOption>(() => {
     // Valor acima da capacidade é erro de contador gravado no Zabbix (ex.: 108 Gb/s num link de 100G): não entra
@@ -168,7 +163,9 @@ export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura
     // Pico de cada bloco (só nas janelas longas): linha fina e clara acima da média.
     if (rxPico) series.push(linha('pico ↓', k.entrada, pares(rxPico), { lineStyle: { color: k.entrada, width: 1, opacity: 0.45, type: [3, 3] } }));
     if (txPico) series.push(linha('pico ↑', k.saida, pares(txPico), { lineStyle: { color: k.saida, width: 1, opacity: 0.45, type: [3, 3] } }));
-    const b = base(k, comDia, fmtAxisBps, 0, topo);
+    // Passo redondo que divide o topo: com o topo na capacidade (100 Gb/s) o eixo saía 30/60/90/100, o 90 colado no 100.
+    const passo = niceStep(topo / 4);
+    const b = base(k, comDia, fmtAxisBps, 0, topo, Math.abs(topo / passo - Math.round(topo / passo)) < 1e-6 ? passo : undefined);
     return {
       ...b,
       tooltip: {
@@ -189,7 +186,7 @@ export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura
       series,
     };
   }, [rx, tx, rxPico, txPico, speed, k]);
-  const ref = useEcharts(opcoes, onZoom, resetar);
+  const ref = useEcharts(opcoes, faixa, onFaixa);
   return <div ref={ref} style={{ width: '100%', height: altura }} role="img" aria-label="Tráfego de entrada e saída da interface ao longo do tempo" />;
 }
 
@@ -199,8 +196,8 @@ export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura
  *  No gráfico viram lacuna — senão a escala desceria até -99. */
 const semSentinela = (v: number): number | null => (v === -40 || v === -99 || v === -60 ? null : v);
 
-export function GraficoPotencia({ rx, tx, cores: k, altura, onZoom, resetar }: {
-  rx?: Direcao; tx?: Direcao; cores: CoresGrafico; altura: number; onZoom?: (z: boolean) => void; resetar?: number;
+export function GraficoPotencia({ rx, tx, cores: k, altura, faixa, onFaixa }: {
+  rx?: Direcao; tx?: Direcao; cores: CoresGrafico; altura: number; faixa?: Faixa; onFaixa?: (f: Faixa) => void;
 }) {
   const opcoes = React.useMemo<EChartsCoreOption>(() => {
     const dR = pares(rx?.serie, semSentinela), dT = pares(tx?.serie, semSentinela);
@@ -242,6 +239,6 @@ export function GraficoPotencia({ rx, tx, cores: k, altura, onZoom, resetar }: {
       ],
     };
   }, [rx, tx, k]);
-  const ref = useEcharts(opcoes, onZoom, resetar);
+  const ref = useEcharts(opcoes, faixa, onFaixa);
   return <div ref={ref} style={{ width: '100%', height: altura }} role="img" aria-label="Potência óptica recebida e enviada ao longo do tempo" />;
 }

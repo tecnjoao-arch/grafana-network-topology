@@ -30,7 +30,7 @@ import { classificaSemDom, Direcao, Optica as OpticaCartao } from '../cartao/uti
 import { fmtDesde } from '../cartao/utils/format';
 import { amostragemDe, fmtAmostragem, picoAcrescenta, resumo } from '../cartao/utils/serie';
 import type { Amostras, Estado as EstadoCartao, Link as LinkCartao } from '../cartao/types';
-import { CoresGrafico, GraficoPotencia, GraficoTrafego } from './detalhes/Graficos';
+import { CoresGrafico, Faixa, GraficoPotencia, GraficoTrafego } from './detalhes/Graficos';
 
 /** A função que busca uma janela longa de UMA interface (a mesma forma da do cartão). */
 type BuscaHistorico = (l: LinkCartao, p: PeriodoHistorico) => Promise<HistoricoLongo>;
@@ -570,13 +570,13 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const [longo, setLongo] = React.useState<HistoricoLongo | null>(null);
   const [buscando, setBuscando] = React.useState(false);
   const [erro, setErro] = React.useState<string | null>(null);
-  const [aproximado, setAproximado] = React.useState(false);
-  const [resetar, setResetar] = React.useState(0);
+  // Trecho aproximado no gráfico (arraste): os números embaixo são calculados só nele.
+  const [faixa, setFaixa] = React.useState<Faixa>(null);
 
   React.useEffect(() => {
     const periodo: PeriodoHistorico | null = janela === 'painel' ? null
       : janela === 'livre' ? (livre ? { de: livre.de, ate: livre.ate } : null) : { horas: HORAS[janela] };
-    setAproximado(false);
+    setFaixa(null);
     if (!periodo || !busca || !cartao) { setLongo(null); setErro(null); setBuscando(false); return; }
     let vivo = true; // fechou o modal ou trocou de janela no meio: descarta
     setBuscando(true); setErro(null); setLongo(null);
@@ -593,7 +593,15 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const picoBuscado = janela === 'painel' ? undefined : longo?.pico;
   const pico = picoBuscado && (picoAcrescenta(serie?.rx, picoBuscado.rx) || picoAcrescenta(serie?.tx, picoBuscado.tx)) ? picoBuscado : undefined;
   const amostragem = amostragemDe(serie?.rx ?? serie?.tx);
-  const rotuloUltimo = janela === 'livre' && livre && livre.ate < agora - 5 * 60e3 ? 'Último' : 'Atual';
+  // Com um trecho aproximado, Atual/Média/Máx são só desse trecho (e o "Atual" vira o último ponto dele).
+  const corta = (a?: Amostras): Amostras | undefined => {
+    if (!a || !faixa) return a;
+    const t: number[] = [], v: number[] = [];
+    a.t.forEach((x, i) => { if (x >= faixa[0] && x <= faixa[1]) { t.push(x); v.push(a.v[i]); } });
+    return t.length ? { t, v } : undefined;
+  };
+  const fmtMomento = (t: number) => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const rotuloUltimo = faixa || (janela === 'livre' && livre && livre.ate < agora - 5 * 60e3) ? 'Último' : 'Atual';
   const qual = janela === 'livre' ? 'o período' : publico && janela === '24h' ? '1d' : janela;
 
   // Esc fecha
@@ -640,7 +648,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
     <div style={{ marginTop: 10, display: estreito ? 'flex' : 'grid', flexDirection: 'column', gridTemplateColumns: 'max-content repeat(3, minmax(0, max-content))',
       columnGap: 22, rowGap: estreito ? 6 : 4, fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>
       {([['rx', '↓ Entrada', P.setaIn, rxAgora], ['tx', '↑ Saída', P.setaOut, txAgora]] as const).map(([d, rot, cor, val]) => {
-        const r = resumo(serie?.[d], pico?.[d]);
+        const r = resumo(corta(serie?.[d]), corta(pico?.[d]));
         const item = (t: string, v?: number) => {
           // Acima da capacidade = erro de contador gravado no Zabbix, não tráfego de verdade.
           const suspeito = !!speed && v !== undefined && v > speed;
@@ -652,7 +660,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
         };
         const cel = [
           <span key="r" style={{ fontWeight: 700, color: cor, whiteSpace: 'nowrap' }}>{rot}</span>,
-          <React.Fragment key="a">{item(rotuloUltimo, r.ultimo ?? val)}</React.Fragment>,
+          <React.Fragment key="a">{item(rotuloUltimo, faixa ? r.ultimo : r.ultimo ?? val)}</React.Fragment>,
           <React.Fragment key="m">{item('Média', r.media)}</React.Fragment>,
           <React.Fragment key="x">{item(pico ? 'Pico' : 'Máx', r.maximo)}</React.Fragment>,
         ];
@@ -664,13 +672,13 @@ export const LinkDetailsModal: React.FC<Props> = ({
   );
 
   const corpoGrafico = vista === 'potencia' && optica ? (
-    <GraficoPotencia rx={optica.rx} tx={optica.tx} cores={coresGraf} altura={altura} onZoom={setAproximado} resetar={resetar} />
+    <GraficoPotencia rx={optica.rx} tx={optica.tx} cores={coresGraf} altura={altura} faixa={faixa} onFaixa={setFaixa} />
   ) : janela !== 'painel' && buscando ? (
     <Vazio C={C} altura={altura}>buscando {qual} desta interface…</Vazio>
   ) : janela !== 'painel' && erro ? (
     <Vazio C={C} altura={altura} k="warn" title={erro}>não deu pra buscar {qual}: {erro}</Vazio>
   ) : serie?.rx || serie?.tx ? (
-    <GraficoTrafego rx={serie?.rx} tx={serie?.tx} rxPico={pico?.rx} txPico={pico?.tx} speed={speed} cores={coresGraf} altura={altura} onZoom={setAproximado} resetar={resetar} />
+    <GraficoTrafego rx={serie?.rx} tx={serie?.tx} rxPico={pico?.rx} txPico={pico?.tx} speed={speed} cores={coresGraf} altura={altura} faixa={faixa} onFaixa={setFaixa} />
   ) : (
     <Vazio C={C} altura={altura}>
       {janela === 'painel' ? 'Sem histórico na janela do painel (a consulta devolveu menos de dois pontos).'
@@ -750,7 +758,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
           <section style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: estreito ? '10px 10px 12px' : '12px 14px 14px', minWidth: 0 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               {temPotencia
-                ? <Segmentos C={C} rotulo="O que mostrar" valor={vista} onChange={(v) => { setVista(v); setAproximado(false); }}
+                ? <Segmentos C={C} rotulo="O que mostrar" valor={vista} onChange={(v) => { setVista(v); setFaixa(null); }}
                   opcoes={[{ label: 'Tráfego', value: 'trafego' }, { label: 'Potência óptica', value: 'potencia' }]} />
                 : <Rotulo C={C}>Tráfego</Rotulo>}
               {vista === 'trafego' && busca && (
@@ -768,10 +776,11 @@ export const LinkDetailsModal: React.FC<Props> = ({
             <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6, minHeight: 22, fontSize: 11.5, color: C.muted }}>
               <span>
                 {vista === 'potencia' ? 'Rx e Tx em dBm, com os limiares do transceiver'
+                  : faixa ? <>números do trecho <b style={{ color: C.text }}>{fmtMomento(faixa[0])} – {fmtMomento(faixa[1])}</b></>
                   : amostragem !== undefined ? `amostragem de ${fmtAmostragem(amostragem)}${pico ? ' · linha tracejada = pico de cada bloco' : ''}` : ''}
               </span>
-              {aproximado
-                ? <button type="button" onClick={() => setResetar((n) => n + 1)} style={botao()}>↺ voltar ao período inteiro</button>
+              {faixa
+                ? <button type="button" onClick={() => setFaixa(null)} style={botao()}>↺ voltar ao período inteiro</button>
                 : !TOQUE && <span>arraste no gráfico para aproximar · duplo clique volta</span>}
             </div>
             <div style={{ marginTop: 4, minWidth: 0 }}>{corpoGrafico}</div>
