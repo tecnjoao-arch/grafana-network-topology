@@ -22,7 +22,7 @@ import { formatBitsPerSec, formatCapacidade, splitIps, canonicalizeIpv6 } from '
 import { resolveBindingSeries, resolveBindingDetailed, resolveBindingIdentity } from '../utils/dataBinding';
 import { paletteFor } from '../utils/theme';
 import { acharLink, extrairLinks, soIps } from '../cartao/utils/dados';
-import { buscarHistorico } from '../cartao/utils/historico';
+import { buscarHistoricoInterno } from '../utils/historicoInterno';
 import type { HistoricoLongo, PeriodoHistorico } from '../cartao/utils/historico';
 import { buscarHistoricoPublico, noDashboardPublico } from '../utils/historicoPublico';
 import * as O from '../cartao/utils/optica';
@@ -519,7 +519,7 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const linkRef = React.useRef(achado.link);
   linkRef.current = achado.link;
   const buscar = React.useCallback<BuscaHistorico>(
-    (l, p) => buscarHistorico(requestRef.current, linkRef.current ?? l, p, fimRef.current, refIdRef.current), []);
+    (l, p) => buscarHistoricoInterno(requestRef.current, linkRef.current ?? l, p, fimRef.current, refIdRef.current), []);
   // No público a busca só da interface não passa (o anônimo só roda as queries salvas): ver historicoPublico.
   const buscarPublico = React.useCallback<BuscaHistorico>(
     (l, p) => buscarHistoricoPublico(requestRef.current, linkRef.current ?? l, p, fimRef.current), []);
