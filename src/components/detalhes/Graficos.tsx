@@ -19,6 +19,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import type { Amostras } from '../../cartao/types';
 import type { Direcao } from '../../cartao/utils/optica';
 import { formatBitsPerSec, formatCapacidade, niceCeil, niceStep, fmtAxisBps } from '../../utils/format';
+import { ChaveErro, fmtPacotes, SeriesErros } from '../../utils/errosInterface';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, DataZoomComponent, MarkLineComponent, BrushComponent, CanvasRenderer]);
 
@@ -188,6 +189,47 @@ export function GraficoTrafego({ rx, tx, rxPico, txPico, speed, cores: k, altura
   }, [rx, tx, rxPico, txPico, speed, k]);
   const ref = useEcharts(opcoes, faixa, onFaixa);
   return <div ref={ref} style={{ width: '100%', height: altura }} role="img" aria-label="Tráfego de entrada e saída da interface ao longo do tempo" />;
+}
+
+// ─────────────────────────────────────────────────────────────── erros e descartes
+
+/** Erro em vermelho, descarte em laranja; entrada contínua, saída tracejada (a cor nunca é a única diferença). */
+export const LINHAS_ERRO: Array<{ chave: ChaveErro; nome: string; cor: 'critico' | 'aviso'; tracejada: boolean }> = [
+  { chave: 'errosIn', nome: '↓ Erros na entrada', cor: 'critico', tracejada: false },
+  { chave: 'errosOut', nome: '↑ Erros na saída', cor: 'critico', tracejada: true },
+  { chave: 'descartesIn', nome: '↓ Descartes na entrada', cor: 'aviso', tracejada: false },
+  { chave: 'descartesOut', nome: '↑ Descartes na saída', cor: 'aviso', tracejada: true },
+];
+
+export function GraficoErros({ series: s, cores: k, altura, faixa, onFaixa }: {
+  series: SeriesErros; cores: CoresGrafico; altura: number; faixa?: Faixa; onFaixa?: (f: Faixa) => void;
+}) {
+  const opcoes = React.useMemo<EChartsCoreOption>(() => {
+    // Só as que tiveram alguma ocorrência: quatro linhas coladas no zero não dizem nada (a tabela embaixo lista todas).
+    const linhas = LINHAS_ERRO.filter((l) => s[l.chave]?.v.some((v) => v > 0));
+    const ts = linhas.flatMap((l) => { const t = s[l.chave]!.t; return [t[0], t[t.length - 1]]; });
+    const comDia = ts.length > 0 && Math.max(...ts) - Math.min(...ts) > 20 * 3600e3;
+    const pico = linhas.reduce((m, l) => s[l.chave]!.v.reduce((a, v) => Math.max(a, v), m), 0);
+    const topo = niceCeil(Math.max(4, pico * 1.05));
+    const passo = niceStep(topo / 4);
+    const b = base(k, comDia, fmtPacotes, 0, topo, Math.abs(topo / passo - Math.round(topo / passo)) < 1e-6 ? passo : undefined);
+    return {
+      ...b,
+      tooltip: {
+        ...b.tooltip,
+        formatter: (ps: any[]) => !ps?.length ? '' : `<div style="font-weight:600;margin-bottom:2px">${new Date(ps[0].value[0]).toLocaleString('pt-BR')}</div>` + ps.map((p) =>
+          `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:3px"><span>${marca(p.color)}${p.seriesName}</span>
+            <b style="font-variant-numeric:tabular-nums">${fmtPacotes(p.value[1] ?? undefined)} pacotes/s</b></div>`).join(''),
+      },
+      series: linhas.map((l) => ({
+        name: l.nome, type: 'line', data: pares(s[l.chave]), showSymbol: false, symbol: 'circle', symbolSize: 5,
+        lineStyle: { color: k[l.cor], width: 2, type: l.tracejada ? [5, 4] : 'solid' }, itemStyle: { color: k[l.cor] }, emphasis: { disabled: true },
+        areaStyle: l.tracejada ? undefined : { color: k[l.cor], opacity: 0.12 },
+      })),
+    };
+  }, [s, k]);
+  const ref = useEcharts(opcoes, faixa, onFaixa);
+  return <div ref={ref} style={{ width: '100%', height: altura }} role="img" aria-label="Pacotes com erro e descartados por segundo ao longo do tempo" />;
 }
 
 // ─────────────────────────────────────────────────────────────── potência

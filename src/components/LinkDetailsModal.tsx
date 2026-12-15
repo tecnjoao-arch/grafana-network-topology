@@ -22,7 +22,8 @@ import { formatBitsPerSec, formatCapacidade, splitIps, canonicalizeIpv6 } from '
 import { resolveBindingSeries, resolveBindingDetailed, resolveBindingIdentity } from '../utils/dataBinding';
 import { paletteFor } from '../utils/theme';
 import { acharLink, extrairLinks, soIps } from '../cartao/utils/dados';
-import { buscarHistoricoInterno } from '../utils/historicoInterno';
+import { buscarErrosInterno, buscarHistoricoInterno } from '../utils/historicoInterno';
+import { extrairErros, faltando, fmtPacotes, ITENS_ERRO, SeriesErros, ultimaOcorrencia, ultimoValor } from '../utils/errosInterface';
 import type { HistoricoLongo, PeriodoHistorico } from '../cartao/utils/historico';
 import { buscarHistoricoPublico, noDashboardPublico } from '../utils/historicoPublico';
 import * as O from '../cartao/utils/optica';
@@ -30,7 +31,7 @@ import { classificaSemDom, Direcao, Optica as OpticaCartao } from '../cartao/uti
 import { fmtDesde } from '../cartao/utils/format';
 import { amostragemDe, fmtAmostragem, picoAcrescenta, resumo } from '../cartao/utils/serie';
 import type { Amostras, Estado as EstadoCartao, Link as LinkCartao } from '../cartao/types';
-import { CoresGrafico, Faixa, GraficoPotencia, GraficoTrafego } from './detalhes/Graficos';
+import { CoresGrafico, Faixa, GraficoErros, GraficoPotencia, GraficoTrafego, LINHAS_ERRO } from './detalhes/Graficos';
 
 /** A função que busca uma janela longa de UMA interface (a mesma forma da do cartão). */
 type BuscaHistorico = (l: LinkCartao, p: PeriodoHistorico) => Promise<HistoricoLongo>;
@@ -465,13 +466,36 @@ function BlocoOptica({ o, nota, C, estreito, recebendo }: { o: OpticaCartao; not
 
 type Janela = 'painel' | '24h' | '2d' | '7d' | '30d' | 'livre';
 const HORAS: Record<'24h' | '2d' | '7d' | '30d', number> = { '24h': 24, '2d': 48, '7d': 168, '30d': 720 };
-type Vista = 'trafego' | 'potencia';
+type Vista = 'trafego' | 'erros' | 'potencia';
 
 /** "2026-12-13T09:30" para o <input type="datetime-local"> (hora local do navegador). */
 const paraInput = (t: number) => {
   const d = new Date(t - new Date(t).getTimezoneOffset() * 60000);
   return d.toISOString().slice(0, 16);
 };
+
+/** Busca uma janela longa quando o período muda (null = a janela do painel, que já veio com o dashboard). */
+function useJanelaLonga<T>(
+  periodo: PeriodoHistorico | null, busca: ((l: LinkCartao, p: PeriodoHistorico) => Promise<T>) | undefined, link: LinkCartao | undefined
+): { dado: T | null; buscando: boolean; erro: string | null } {
+  const [dado, setDado] = React.useState<T | null>(null);
+  const [buscando, setBuscando] = React.useState(false);
+  const [erro, setErro] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setDado(null); setErro(null);
+    if (!periodo || !busca || !link) { setBuscando(false); return; }
+    let vivo = true; // fechou o modal ou trocou de janela no meio: descarta
+    setBuscando(true);
+    busca(link, periodo)
+      .then((d) => { if (vivo) setDado(d); })
+      .catch((e) => { if (vivo) setErro(String(e?.message ?? e)); })
+      .finally(() => { if (vivo) setBuscando(false); });
+    return () => { vivo = false; };
+    // Só a identidade do link: o objeto muda a cada refresh e refazer 7 dias a cada 30 s é o que isto evita.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodo, link?.host, link?.iface, busca]);
+  return { dado, buscando, erro };
+}
 
 function useLarguraJanela(): number {
   const [w, setW] = React.useState(() => window.innerWidth);
@@ -481,6 +505,21 @@ function useLarguraJanela(): number {
     return () => window.removeEventListener('resize', f);
   }, []);
   return w;
+}
+
+/** O quadro "Erros / descartes": o valor de agora, e só chama de limpa a interface que teve os quatro itens lidos. */
+function quadroErros(s: SeriesErros): { valor: string; k: K; sub: string; title?: string } {
+  const v = (c: keyof SeriesErros) => ultimoValor(s[c]);
+  const soma = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
+  const e = soma(v('errosIn'), v('errosOut')), d = soma(v('descartesIn'), v('descartesOut'));
+  const par = (a?: number, b?: number) => `${fmtPacotes(a)} / ${fmtPacotes(b)}`;
+  const title = `erros ${par(v('errosIn'), v('errosOut'))} · descartes ${par(v('descartesIn'), v('descartesOut'))} por segundo (entrada / saída)`;
+  if ((e ?? 0) + (d ?? 0) > 0) return { valor: par(e, d), k: (e ?? 0) > 0 ? 'crit' : 'warn', sub: title, title };
+  const falta = faltando(s);
+  const vezes = ITENS_ERRO.map((x) => ultimaOcorrencia(s[x.chave])).filter((t): t is number => t !== undefined);
+  const sub = vezes.length ? `agora; o último foi às ${new Date(Math.max(...vezes)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+    : falta.length ? `sem dados de ${falta.join(', ')}` : 'interface limpa';
+  return { valor: 'nenhum', k: 'ok', sub, title };
 }
 
 // ═══════════════════════════════════════════════════════════════ modal
@@ -533,6 +572,8 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const buscarPublico = React.useCallback<BuscaHistorico>(
     (l, p) => buscarHistoricoPublico(requestRef.current, linkRef.current ?? l, p, fimRef.current), []);
   const busca = !request || !cartao ? undefined : noDashboardPublico() ? buscarPublico : buscar;
+  const buscarErros = React.useCallback(
+    (l: LinkCartao, p: PeriodoHistorico) => buscarErrosInterno(requestRef.current, linkRef.current ?? l, p, fimRef.current, refIdRef.current), []);
 
   // ── o que mostrar ─────────────────────────────────────────────────────
   const iface = cartao ? cartao.iface : focus.iface;
@@ -548,9 +589,14 @@ export const LinkDetailsModal: React.FC<Props> = ({
   const uso = speed && (rxAgora !== undefined || txAgora !== undefined) ? (Math.max(rxAgora ?? 0, txAgora ?? 0) / speed) * 100 : undefined;
   const kUso: K = uso === undefined ? 'na' : uso >= 80 ? 'crit' : uso >= 50 ? 'warn' : 'ok';
   const desde = !publico && cartao?.estadoDesde && (status === 'down' || status === 'warning') ? fmtDesde(cartao.estadoDesde, agora) : '';
-  const erros = cartao
-    ? { e: cartao.errosIn + cartao.errosOut, d: cartao.descartesIn + cartao.descartesOut, txt: `erros ${cartao.errosIn} / ${cartao.errosOut} · descartes ${cartao.descartesIn} / ${cartao.descartesOut} (entrada / saída)` }
-    : focus.errors !== undefined ? { e: focus.errors, d: 0, txt: 'erros e descartes da interface' } : undefined;
+  // Erros e descartes na janela do painel, lidos direto das consultas: o que não veio não vira zero.
+  const hostOrig = achado.link?.host ?? '', ifaceOrig = achado.link?.iface;
+  const errosPainel = React.useMemo<SeriesErros>(
+    () => (publico || !ifaceOrig ? {} : extrairErros(series, hostOrig, ifaceOrig)), [publico, series, hostOrig, ifaceOrig]);
+  const temErros = ITENS_ERRO.some((x) => errosPainel[x.chave]);
+  const kpiErros: ReturnType<typeof quadroErros> | undefined = publico ? undefined : temErros ? quadroErros(errosPainel)
+    : focus.errors !== undefined ? { valor: focus.errors > 0 ? fmtPacotes(focus.errors) : 'nenhum', k: focus.errors > 0 ? 'crit' : 'ok', sub: 'erros da interface' }
+    : cartao ? { valor: '—', k: 'na', sub: 'a consulta do painel não traz estes itens' } : undefined;
   const histPainel = cartao?.historico && (cartao.historico.rx || cartao.historico.tx) ? cartao.historico : {
     rx: inHist ? { t: inHist.times, v: inHist.values } : undefined,
     tx: outHist ? { t: outHist.times, v: outHist.values } : undefined,
@@ -561,38 +607,31 @@ export const LinkDetailsModal: React.FC<Props> = ({
 
   // ── janela do gráfico (sob demanda, só desta interface) ───────────────
   const [vistaEscolhida, setVista] = React.useState<Vista>('trafego');
-  const vista: Vista = vistaEscolhida === 'potencia' && temPotencia ? 'potencia' : 'trafego';
+  const vista: Vista = (vistaEscolhida === 'potencia' && temPotencia) || (vistaEscolhida === 'erros' && temErros) ? vistaEscolhida : 'trafego';
+  // Os erros das janelas longas só são pedidos depois que a aba foi aberta uma vez.
+  const [abriuErros, setAbriuErros] = React.useState(false);
   const [janela, setJanela] = React.useState<Janela>('painel');
   const [livre, setLivre] = React.useState<{ de: number; ate: number } | null>(null);
   const [editandoLivre, setEditandoLivre] = React.useState(false);
   const [deTxt, setDeTxt] = React.useState(() => paraInput(agora - 24 * 3600e3));
   const [ateTxt, setAteTxt] = React.useState(() => paraInput(agora));
-  const [longo, setLongo] = React.useState<HistoricoLongo | null>(null);
-  const [buscando, setBuscando] = React.useState(false);
-  const [erro, setErro] = React.useState<string | null>(null);
   // Trecho aproximado no gráfico (arraste): os números embaixo são calculados só nele.
   const [faixa, setFaixa] = React.useState<Faixa>(null);
 
-  React.useEffect(() => {
-    const periodo: PeriodoHistorico | null = janela === 'painel' ? null
-      : janela === 'livre' ? (livre ? { de: livre.de, ate: livre.ate } : null) : { horas: HORAS[janela] };
-    setFaixa(null);
-    if (!periodo || !busca || !cartao) { setLongo(null); setErro(null); setBuscando(false); return; }
-    let vivo = true; // fechou o modal ou trocou de janela no meio: descarta
-    setBuscando(true); setErro(null); setLongo(null);
-    busca(cartao, periodo)
-      .then((h) => { if (vivo) setLongo(h); })
-      .catch((e) => { if (vivo) setErro(String(e?.message ?? e)); })
-      .finally(() => { if (vivo) setBuscando(false); });
-    return () => { vivo = false; };
-    // Só a identidade do link: o objeto muda a cada refresh e refazer 7 dias a cada 30 s é o que isto evita.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [janela, livre, cartao?.host, cartao?.iface, busca]);
+  const periodo = React.useMemo<PeriodoHistorico | null>(() => (janela === 'painel' ? null
+    : janela === 'livre' ? (livre ? { de: livre.de, ate: livre.ate } : null) : { horas: HORAS[janela] }), [janela, livre]);
+  React.useEffect(() => setFaixa(null), [periodo]);
+  const trafegoLongo = useJanelaLonga(periodo, busca, cartao);
+  const errosLongo = useJanelaLonga(abriuErros ? periodo : null, busca && !publico && !noDashboardPublico() ? buscarErros : undefined, cartao);
+  const longo = trafegoLongo.dado;
+  const { buscando, erro } = vista === 'erros' ? errosLongo : trafegoLongo;
+  const errosVista = janela === 'painel' ? errosPainel : errosLongo.dado ?? undefined;
+  const houveErro = !!errosVista && ITENS_ERRO.some((x) => ultimaOcorrencia(errosVista[x.chave]) !== undefined);
 
   const serie = janela === 'painel' ? histPainel : longo ?? undefined;
   const picoBuscado = janela === 'painel' ? undefined : longo?.pico;
   const pico = picoBuscado && (picoAcrescenta(serie?.rx, picoBuscado.rx) || picoAcrescenta(serie?.tx, picoBuscado.tx)) ? picoBuscado : undefined;
-  const amostragem = amostragemDe(serie?.rx ?? serie?.tx);
+  const amostragem = amostragemDe(vista === 'erros' ? ITENS_ERRO.map((x) => errosVista?.[x.chave]).find(Boolean) : serie?.rx ?? serie?.tx);
   // Com um trecho aproximado, Atual/Média/Máx são só desse trecho (e o "Atual" vira o último ponto dele).
   const corta = (a?: Amostras): Amostras | undefined => {
     if (!a || !faixa) return a;
@@ -671,12 +710,35 @@ export const LinkDetailsModal: React.FC<Props> = ({
     </div>
   );
 
+  // Nas janelas longas o último ponto é o maior valor do bloco (às vezes de uma hora), não o de agora.
+  const rotulo = janela === 'painel' || faixa ? rotuloUltimo : 'Último bloco';
+  const legendaErros = vista === 'erros' && errosVista && houveErro && (
+    <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: estreito ? 'minmax(0, 1fr)' : 'max-content repeat(3, minmax(0, max-content))',
+      columnGap: 22, rowGap: estreito ? 6 : 4, fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>
+      {LINHAS_ERRO.filter((l) => errosVista[l.chave]).map((l) => {
+        const a = corta(errosVista[l.chave]);
+        const quando = ultimaOcorrencia(a);
+        const item = (t: string, v: string) => <span style={{ whiteSpace: 'nowrap' }}><span style={{ color: C.muted, marginRight: 6 }}>{t}</span><b>{v}</b></span>;
+        const nome = <span style={{ fontWeight: 700, color: quando === undefined ? C.muted : coresGraf[l.cor], whiteSpace: 'nowrap' }}>{l.nome}</span>;
+        const cel = quando === undefined ? <>{nome}<span style={{ color: C.muted, gridColumn: estreito ? undefined : 'span 3' }}>nenhum</span></> : (
+          <>{nome}{item(rotulo, `${fmtPacotes(ultimoValor(a))}/s`)}{item('Máx', `${fmtPacotes(Math.max(...a!.v))}/s`)}{item('Última vez', fmtMomento(quando))}</>
+        );
+        return estreito ? <div key={l.chave} style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 14px' }}>{cel}</div> : <React.Fragment key={l.chave}>{cel}</React.Fragment>;
+      })}
+    </div>
+  );
+
   const corpoGrafico = vista === 'potencia' && optica ? (
     <GraficoPotencia rx={optica.rx} tx={optica.tx} cores={coresGraf} altura={altura} faixa={faixa} onFaixa={setFaixa} />
   ) : janela !== 'painel' && buscando ? (
     <Vazio C={C} altura={altura}>buscando {qual} desta interface…</Vazio>
   ) : janela !== 'painel' && erro ? (
     <Vazio C={C} altura={altura} k="warn" title={erro}>não deu pra buscar {qual}: {erro}</Vazio>
+  ) : vista === 'erros' ? (
+    errosVista && houveErro ? <GraficoErros series={errosVista} cores={coresGraf} altura={altura} faixa={faixa} onFaixa={setFaixa} />
+      : errosVista && faltando(errosVista).length < ITENS_ERRO.length
+        ? <Vazio C={C} altura={altura} k="ok">Nenhum erro ou descarte no período.{faltando(errosVista).length > 0 && ` Sem dados de: ${faltando(errosVista).join(', ')}.`}</Vazio>
+        : <Vazio C={C} altura={altura}>Sem dados de erros e descartes desta interface no período.</Vazio>
   ) : serie?.rx || serie?.tx ? (
     <GraficoTrafego rx={serie?.rx} tx={serie?.tx} rxPico={pico?.rx} txPico={pico?.tx} speed={speed} cores={coresGraf} altura={altura} faixa={faixa} onFaixa={setFaixa} />
   ) : (
@@ -748,24 +810,22 @@ export const LinkDetailsModal: React.FC<Props> = ({
             <Kpi C={C} rotulo="↑ Saída" valor={formatBitsPerSec(txAgora)} cor={P.outbound} sub="agora" />
             <Kpi C={C} rotulo="Uso da capacidade" valor={uso === undefined ? '—' : `${uso.toFixed(1).replace('.', ',')}%`} cor={uso === undefined ? C.muted : C[kUso]}
               barra={uso} sub={speed ? `de ${formatCapacidade(speed).replace('/s', '')}, sentido mais carregado` : 'capacidade desconhecida'} title={tituloCapac(speed)} />
-            {!publico && erros && (
-              <Kpi C={C} rotulo="Erros / descartes" valor={erros.e + erros.d === 0 ? 'nenhum' : `${erros.e} / ${erros.d}`}
-                cor={erros.e > 0 ? C.crit : erros.d > 0 ? C.warn : C.ok} sub={erros.e + erros.d === 0 ? 'interface limpa' : erros.txt} title={erros.txt} />
-            )}
+            {kpiErros && <Kpi C={C} rotulo="Erros / descartes" valor={kpiErros.valor} cor={kpiErros.k === 'na' ? C.muted : C[kpiErros.k]} sub={kpiErros.sub} title={kpiErros.title} />}
           </div>
 
           {/* ── gráfico ── */}
           <section style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: estreito ? '10px 10px 12px' : '12px 14px 14px', minWidth: 0 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              {temPotencia
-                ? <Segmentos C={C} rotulo="O que mostrar" valor={vista} onChange={(v) => { setVista(v); setFaixa(null); }}
-                  opcoes={[{ label: 'Tráfego', value: 'trafego' }, { label: 'Potência óptica', value: 'potencia' }]} />
+              {temPotencia || temErros
+                ? <Segmentos<Vista> C={C} rotulo="O que mostrar" valor={vista} onChange={(v) => { setVista(v); setFaixa(null); if (v === 'erros') setAbriuErros(true); }}
+                  opcoes={[{ label: 'Tráfego', value: 'trafego' }, ...(temErros ? [{ label: 'Erros e descartes', value: 'erros' as const }] : []),
+                    ...(temPotencia ? [{ label: 'Potência óptica', value: 'potencia' as const }] : [])]} />
                 : <Rotulo C={C}>Tráfego</Rotulo>}
-              {vista === 'trafego' && busca && (
+              {vista !== 'potencia' && busca && (
                 <Segmentos C={C} rotulo="Período do gráfico" valor={editandoLivre ? 'livre' : janela} onChange={escolheJanela} opcoes={JANELAS} />
               )}
             </div>
-            {vista === 'trafego' && editandoLivre && busca && (
+            {vista !== 'potencia' && editandoLivre && busca && (
               <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12.5, color: C.muted }}>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>De <input type="datetime-local" value={deTxt} onChange={(e) => setDeTxt(e.target.value)} style={campo} /></label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>até <input type="datetime-local" value={ateTxt} onChange={(e) => setAteTxt(e.target.value)} style={campo} /></label>
@@ -777,14 +837,16 @@ export const LinkDetailsModal: React.FC<Props> = ({
               <span>
                 {vista === 'potencia' ? 'Rx e Tx em dBm, com os limiares do transceiver'
                   : faixa ? <>números do trecho <b style={{ color: C.text }}>{fmtMomento(faixa[0])} – {fmtMomento(faixa[1])}</b></>
+                  : vista === 'erros' ? `pacotes por segundo${janela !== 'painel' && amostragem !== undefined ? ` · o maior valor a cada ${fmtAmostragem(amostragem).replace(/^1 /, '')}` : ''}`
                   : amostragem !== undefined ? `amostragem de ${fmtAmostragem(amostragem)}${pico ? ' · linha tracejada = pico de cada bloco' : ''}` : ''}
               </span>
               {faixa
                 ? <button type="button" onClick={() => setFaixa(null)} style={botao()}>↺ voltar ao período inteiro</button>
-                : !TOQUE && <span>arraste no gráfico para aproximar · duplo clique volta</span>}
+                : !TOQUE && (vista !== 'erros' || houveErro) && <span>arraste no gráfico para aproximar · duplo clique volta</span>}
             </div>
             <div style={{ marginTop: 4, minWidth: 0 }}>{corpoGrafico}</div>
             {legenda}
+            {legendaErros}
           </section>
 
           {/* ── óptica ── */}

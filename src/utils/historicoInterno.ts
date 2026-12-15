@@ -18,6 +18,7 @@ import {
   alvoDeTrafego, alvoDoLink, alvoDoPico, HistoricoLongo, intervaloRedondo, PeriodoHistorico, pontasDoPeriodo,
 } from '../cartao/utils/historico';
 import type { Link } from '../cartao/types';
+import { extrairErros, FILTRO_ERROS, SeriesErros } from './errosInterface';
 
 const HORA = 3600_000;
 
@@ -44,9 +45,10 @@ function ultimaResposta(r: unknown): Promise<DataQueryResponse> {
 
 type Alvo = Parameters<typeof alvoDoLink>[0];
 
-export async function buscarHistoricoInterno(
+/** O que as duas buscas (tráfego e erros) têm em comum: o alvo só desta interface e como pedir. */
+async function preparaBusca(
   pedido: DataQueryRequest | undefined, link: Link, periodo: PeriodoHistorico, fimDoDashboard: number, refId?: string
-): Promise<HistoricoLongo> {
+) {
   const alvos = (pedido?.targets ?? []) as unknown as Alvo[];
   const molde = (refId ? alvos.find((a) => a.refId === refId && !a.hide) : undefined) ?? alvoDeTrafego(alvos);
   if (!molde) throw new Error('não achei a query de tráfego do painel (a que busca "Interface ...")');
@@ -59,7 +61,7 @@ export async function buscarHistoricoInterno(
   const alvo = alvoDoLink(molde, link.host, link.iface);
   const ds = await getDataSourceSrv().get(molde.datasource as never);
 
-  const pede = async (t: Alvo, sufixo: string) => {
+  const pede = async (t: Alvo, sufixo: string): Promise<DataFrame[]> => {
     const req = {
       // requestId distinto por pedido: o backendSrv cancela o que estiver em andamento com o mesmo id.
       requestId: `topologia-historico-${Date.now()}-${sufixo}`,
@@ -79,7 +81,17 @@ export async function buscarHistoricoInterno(
       const e = resp.errors?.[0] ?? resp.error;
       throw new Error(e?.message || 'o datasource devolveu erro');
     }
-    const achado = extrairLinks((resp.data ?? []) as DataFrame[])
+    return (resp.data ?? []) as DataFrame[];
+  };
+  return { alvo, pede };
+}
+
+export async function buscarHistoricoInterno(
+  pedido: DataQueryRequest | undefined, link: Link, periodo: PeriodoHistorico, fimDoDashboard: number, refId?: string
+): Promise<HistoricoLongo> {
+  const { alvo, pede: pedeQuadros } = await preparaBusca(pedido, link, periodo, fimDoDashboard, refId);
+  const pede = async (t: Alvo, sufixo: string) => {
+    const achado = extrairLinks(await pedeQuadros(t, sufixo))
       .find((l) => l.iface === link.iface && (!l.host || !link.host || l.host === link.host));
     return { rx: achado?.historico?.rx, tx: achado?.historico?.tx };
   };
@@ -89,4 +101,15 @@ export async function buscarHistoricoInterno(
     pede(alvoDoPico(alvo), 'pico').catch(() => undefined),
   ]);
   return { ...media, pico: pico && (pico.rx || pico.tx) ? pico : undefined };
+}
+
+/** Erros e descartes da interface numa janela longa. Um pedido só, pelo MAIOR valor de cada bloco: a média de uma
+ *  hora esconderia o minuto em que a interface descartou pacotes, que é o que se procura aqui. */
+export async function buscarErrosInterno(
+  pedido: DataQueryRequest | undefined, link: Link, periodo: PeriodoHistorico, fimDoDashboard: number, refId?: string
+): Promise<SeriesErros> {
+  const { alvo, pede } = await preparaBusca(pedido, link, periodo, fimDoDashboard, refId);
+  const nome = link.iface.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const item = { ...(alvo.item ?? {}), filter: `/^Interface ${nome}\\s*\\(.*\\): ${FILTRO_ERROS}$/` };
+  return extrairErros(await pede(alvoDoPico({ ...alvo, item }), 'erros'), link.host, link.iface);
 }
