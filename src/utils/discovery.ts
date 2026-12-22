@@ -101,7 +101,9 @@ function parseSegment(seg: string): { host?: string; iface?: string } {
   }
 
   // 1) "Interface <iface>(alias): métrica"
-  let m = rest.match(/^Interface\s+([^\s(:]+)/i);
+  // O ":" só termina o nome quando vem seguido de espaço: nos switches em pilha a
+  // porta se chama "1:31", e cortar no primeiro ":" juntava todas numa só, "1".
+  let m = rest.match(/^Interface\s+(.+?)(?=\s*[([]|:\s|\s+-\s|\s*$)/i);
   if (m) return { host, iface: m[1] };
 
   // 2) "<iface> [alias] - métrica"  |  3) "<iface> - métrica"

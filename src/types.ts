@@ -390,7 +390,7 @@ export interface PanelOptions {
   /** O filtro de Host e Item que cada consulta tinha antes do "filtro exato"
    *  ser aplicado pelo botão — para voltar com um clique (ver
    *  utils/consultasDoPainel). Ausente = o exato não foi aplicado por aqui. */
-  filtroLargo?: Record<string, { host: string; item: string }>;
+  filtroLargo?: Record<string, { host: string; item: string; desabilitados?: boolean }>;
   /** Modo público: só tráfego, status (cor da linha) e capacidade. Sem IP,
    *  nome de interface, causa do status, botões, testes de rede, links e
    *  nada que abra ao clicar — pra cópia do mapa que vai pra internet. */

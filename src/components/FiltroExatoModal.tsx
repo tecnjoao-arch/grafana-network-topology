@@ -6,12 +6,12 @@
 // reserva — os de cima dependem de um acesso interno do Grafana e somem quando
 // ele não existe (ver utils/consultasDoPainel).
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DataFrame } from '@grafana/data';
 import { NetworkTopology } from '../types';
 import { filtroExato } from '../utils/filtroExato';
-import { FiltroLargo, aplicarFiltroExato, podeTrocarConsultas, voltarFiltroLargo } from '../utils/consultasDoPainel';
+import { FiltroLargo, aplicarConferindo, podeTrocarConsultas, voltarFiltroLargo } from '../utils/consultasDoPainel';
 import { useCopiado } from './useCopiado';
 
 interface Props {
@@ -20,6 +20,8 @@ interface Props {
   topology: NetworkTopology;
   /** O filtro de antes do exato, guardado nas opções do painel */
   filtroLargo?: FiltroLargo;
+  /** Mapa em modo público: não mostra erros nem descartes */
+  publico: boolean;
   /** Guarda (ou apaga, com undefined) o filtro largo nas opções do painel */
   onGuardarLargo: (largo: FiltroLargo | undefined) => void;
   onClose: () => void;
@@ -39,8 +41,40 @@ const botaoGrande = (ligado: boolean, destaque: boolean): React.CSSProperties =>
   background: destaque ? '#f59e0b' : '#1e293b', color: destaque ? '#0f172a' : '#e2e8f0',
 });
 
-export const FiltroExatoModal: React.FC<Props> = ({ panelId, series, topology, filtroLargo, onGuardarLargo, onClose }) => {
-  const filtro = useMemo(() => filtroExato(series, topology), [series, topology]);
+/** Até `max` nomes por extenso; o resto vira "e mais N". */
+const lista = (nomes: string[], max = 6) =>
+  nomes.slice(0, max).join('; ') + (nomes.length > max ? ` e mais ${nomes.length - max}` : '');
+
+/** "Onde: texto" repetido vira "Onde (6)": com a consulta de módulos fora, eram
+ *  dezenas de linhas quase iguais. */
+function porLugar(nomes: string[]): string[] {
+  if (nomes.length <= 6) return nomes;
+  const conta = new Map<string, number>();
+  for (const n of nomes) {
+    const lugar = n.split(': ')[0];
+    conta.set(lugar, (conta.get(lugar) ?? 0) + 1);
+  }
+  return Array.from(conta, ([lugar, n]) => `${lugar} (${n})`);
+}
+
+const Aviso: React.FC<{ titulo: string; nomes: string[]; children: React.ReactNode }> = ({ titulo, nomes, children }) =>
+  nomes.length === 0 ? null : (
+    <div style={{ color: '#fbbf24', marginBottom: 10, overflowWrap: 'anywhere' }}>
+      ⚠ <b>{titulo} ({nomes.length}):</b> <span title={nomes.join('\n')}>{lista(porLugar(nomes))}.</span> {children}
+    </div>
+  );
+
+export const FiltroExatoModal: React.FC<Props> = ({ panelId, series, topology, filtroLargo, publico, onGuardarLargo, onClose: fechar }) => {
+  const filtro = useMemo(() => filtroExato(series, topology, publico), [series, topology, publico]);
+  const [conferindo, setConferindo] = useState(false);
+  // A conferência leva segundos e as opções do painel podem mudar nesse meio:
+  // guardar pela função de quando se clicou gravaria as opções antigas
+  const guardar = useRef(onGuardarLargo);
+  guardar.current = onGuardarLargo;
+  // Fechar no meio deixaria o filtro novo aplicado sem o anterior guardado
+  const onClose = () => {
+    if (!conferindo) fechar();
+  };
   const [copiado, copiar] = useCopiado<string>();
   // Conferido ao abrir: o dashboard não troca de forma com a janela aberta
   const [podeTrocar] = useState(() => podeTrocarConsultas(panelId));
@@ -50,21 +84,36 @@ export const FiltroExatoModal: React.FC<Props> = ({ panelId, series, topology, f
   const temLargo = !!filtroLargo && Object.keys(filtroLargo).length > 0;
   const falhou = () => setAviso({ texto: 'Não consegui trocar as consultas nesta versão do Grafana. Use os botões de copiar aqui embaixo.', erro: true });
 
-  const aplicar = () => {
-    const anteriores = aplicarFiltroExato(panelId, filtro.consultas);
-    if (!anteriores) {
+  const aplicar = async () => {
+    setConferindo(true);
+    setAviso({ texto: 'Aplicando e conferindo se tudo que o mapa mostra continua chegando…' });
+    try {
+      const r = await aplicarConferindo(panelId, filtro.consultas, topology);
+      if (r.tipo === 'sem-acesso') {
+        falhou();
+      } else if (r.tipo === 'igual') {
+        setAviso({ texto: 'As consultas já estão com o filtro exato.' });
+      } else if (r.tipo === 'voltou') {
+        setAviso({
+          texto: r.lista.length
+            ? `Voltei o filtro anterior: com o exato, sumia alguma medida de ${lista(r.lista)}.`
+            : 'Voltei o filtro anterior: as consultas não responderam a tempo com o exato. Tente de novo.',
+          erro: true,
+        });
+      } else {
+        // O largo guardado da primeira vez vale mais: reaplicar depois de ligar um
+        // link não pode pôr um filtro exato antigo no lugar do largo de verdade
+        guardar.current({ ...r.anteriores, ...filtroLargo });
+        setAviso({ texto: `Filtro exato aplicado e conferido (consulta ${Object.keys(r.anteriores).join(', ')}): nada do mapa sumiu. ${
+          r.mudaram.length ? `Só trocou de medida o que usa texto genérico (${lista(r.mudaram)}): escolha a série certa no editor. ` : ''
+        }O filtro largo ficou guardado. Salve o dashboard para valer.` });
+      }
+    } catch (e) {
+      console.error('[topologia] erro ao aplicar o filtro exato:', e);
       falhou();
-      return;
+    } finally {
+      setConferindo(false);
     }
-    const trocadas = Object.keys(anteriores);
-    if (trocadas.length === 0) {
-      setAviso({ texto: 'As consultas já estão com o filtro exato.' });
-      return;
-    }
-    // O largo guardado da primeira vez vale mais: reaplicar depois de ligar um
-    // link não pode pôr um filtro exato antigo no lugar do largo de verdade
-    onGuardarLargo({ ...anteriores, ...filtroLargo });
-    setAviso({ texto: `Filtro exato aplicado (consulta ${trocadas.join(', ')}). O filtro largo ficou guardado. Salve o dashboard para valer.` });
   };
 
   const voltar = () => {
@@ -113,10 +162,12 @@ export const FiltroExatoModal: React.FC<Props> = ({ panelId, series, topology, f
 
         {podeTrocar && (
           <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-            <button style={botaoGrande(temFiltro, true)} disabled={!temFiltro} onClick={aplicar}>🎯 Aplicar filtro exato</button>
+            <button style={botaoGrande(temFiltro && !conferindo, true)} disabled={!temFiltro || conferindo} onClick={aplicar}>
+              {conferindo ? 'Conferindo…' : '🎯 Aplicar filtro exato'}
+            </button>
             <button
-              style={botaoGrande(temLargo, false)}
-              disabled={!temLargo}
+              style={botaoGrande(temLargo && !conferindo, false)}
+              disabled={!temLargo || conferindo}
               onClick={voltar}
               title={temLargo ? 'Devolve às consultas o filtro que estava antes do exato' : 'Não há filtro largo guardado: o exato ainda não foi aplicado por aqui'}
             >
@@ -132,11 +183,15 @@ export const FiltroExatoModal: React.FC<Props> = ({ panelId, series, topology, f
           <div style={{ color: '#fbbf24' }}>Nenhum binding do mapa casou com as séries que chegaram. Confira se as consultas estão trazendo dados.</div>
         )}
 
-        {filtro.semSerie > 0 && (
-          <div style={{ color: '#fbbf24', marginBottom: 10 }}>
-            ⚠ {filtro.semSerie} {filtro.semSerie === 1 ? 'binding não achou série' : 'bindings não acharam série'} nos dados de agora e {filtro.semSerie === 1 ? 'fica' : 'ficam'} de fora do filtro. Se for item que deveria existir, corrija antes de aplicar.
-          </div>
-        )}
+        <Aviso titulo="Sem dados agora, mas mantidos no filtro" nomes={filtro.mantidos}>
+          Voltam ao mapa quando o Zabbix voltar a coletar.
+        </Aviso>
+        <Aviso titulo="Texto genérico" nomes={filtro.genericos}>
+          Casa com mais de uma medida, e o mapa usa a primeira que chega. Escolha a série certa na lista do editor.
+        </Aviso>
+        <Aviso titulo="Sem dados e fora do filtro" nomes={filtro.semSerie}>
+          Nenhuma consulta traz esse tipo de item agora. Se deveria existir, corrija antes de aplicar.
+        </Aviso>
 
         {filtro.consultas.map((c) => (
           <div key={c.refId} style={{ borderTop: '1px solid #1e293b', padding: '10px 0' }}>

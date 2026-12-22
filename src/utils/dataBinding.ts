@@ -10,6 +10,7 @@
 // navegador durante a edição.
 
 import { DataFrame, Field } from '@grafana/data';
+import { ItemDePorta, lerItemDePorta } from './itemDePorta';
 
 export type Aggregation = 'last' | 'first' | 'avg' | 'max' | 'min';
 
@@ -121,6 +122,8 @@ interface IndexedField {
 interface SeriesIndex {
   fields: IndexedField[];
   maxTime: number;
+  /** Porta + métrica → campos, montado só quando algum binding precisa (ver pelaPorta) */
+  portas?: Map<string, Array<{ host?: string; f: IndexedField }>>;
   /** Cache de resultado por binding (chave inclui match/agg/query/staleMs) */
   results: Map<string, unknown>;
 }
@@ -232,6 +235,72 @@ function makeMatcher(match: string): (f: IndexedField) => boolean {
     || (usaSegmento && f.segments.includes(stable));
 }
 
+const chaveDaPorta = (p: ItemDePorta) => `${p.tipo}|${p.porta}|${p.metrica}`.toLowerCase();
+
+/** Os campos da MESMA porta e métrica, seja qual for a descrição.
+ *
+ *  O Zabbix põe a descrição da interface no nome do item — "Interface
+ *  Bundle-Ether1(LACP 20Gb): Bits sent" — e o binding guarda esse nome. Bastava
+ *  alguém editar a descrição no roteador para o link inteiro sumir do mapa, com
+ *  a porta no ar. O que identifica a medida é host + porta + métrica.
+ *
+ *  Só entra quando o nome salvo não casa com nada: enquanto casar, vale ele. Sem
+ *  host no texto e com a porta em mais de um equipamento, não escolhe nenhum. */
+function pelaPorta(idx: SeriesIndex, binding: MetricBinding, numeros: boolean): IndexedField[] {
+  const alvo = lerItemDePorta(stableMatch(binding.match));
+  if (!alvo) return [];
+  if (!idx.portas) {
+    idx.portas = new Map();
+    for (const f of idx.fields) {
+      const { host, item } = f.field.labels ?? {};
+      const p = lerItemDePorta(item || stableMatch(f.hay));
+      if (!p) continue;
+      const k = chaveDaPorta(p);
+      const lista = idx.portas.get(k);
+      const entrada = { host: (host || p.host)?.toLowerCase(), f };
+      if (lista) lista.push(entrada);
+      else idx.portas.set(k, [entrada]);
+    }
+  }
+  const host = alvo.host?.toLowerCase();
+  const achados = (idx.portas.get(chaveDaPorta(alvo)) ?? []).filter(
+    (x) => x.f.isNumber === numeros && (!binding.query || x.f.refId === binding.query) && (!host || x.host === host)
+  );
+  return new Set(achados.map((x) => x.host)).size > 1 ? [] : achados.map((x) => x.f);
+}
+
+interface Busca {
+  achados: IndexedField[];
+  /** Até onde idx.fields já foi olhado */
+  pos: number;
+  matches: (f: IndexedField) => boolean;
+}
+
+/** Os campos que o binding casa, na ordem em que chegaram: os numéricos ou os
+ *  de texto. Todos os resolvedores passam por aqui.
+ *
+ *  Sob demanda: quase todos param no primeiro campo com valor, e varrer o resto
+ *  das séries para cada binding dobrava o tempo de desenhar o mapa. A busca fica
+ *  guardada no ponto em que parou, e o próximo resolvedor continua dali. */
+function* camposDoBinding(idx: SeriesIndex, binding: MetricBinding, numeros: boolean): Generator<IndexedField> {
+  const cacheKey = `c|${numeros ? 'n' : 't'}|${binding.query ?? ''}|${binding.match}`;
+  let busca = idx.results.get(cacheKey) as Busca | undefined;
+  if (!busca) {
+    busca = { achados: [], pos: 0, matches: makeMatcher(binding.match) };
+    idx.results.set(cacheKey, busca);
+  }
+  for (let i = 0; ; i++) {
+    while (i >= busca.achados.length && busca.pos < idx.fields.length) {
+      const f = idx.fields[busca.pos++];
+      if (f.isNumber !== numeros || (binding.query && f.refId !== binding.query)) continue;
+      if (busca.matches(f)) busca.achados.push(f);
+    }
+    if (i === 0 && busca.achados.length === 0) busca.achados = pelaPorta(idx, binding, numeros);
+    if (i >= busca.achados.length) return;
+    yield busca.achados[i];
+  }
+}
+
 /** Lista identificadores legíveis de todas as séries (números e texto). */
 export function listSeriesKeys(series: DataFrame[]): string[] {
   const keys = new Set<string>();
@@ -283,14 +352,9 @@ export function resolveBindingDetailed(
   const cacheKey = `d|${binding.query ?? ''}|${agg}|${defaultStaleMs}|${ignoreStale ? 'S0' : 'S1'}|${binding.match}`;
   if (idx.results.has(cacheKey)) return idx.results.get(cacheKey) as BindingResult;
 
-  const matches = makeMatcher(binding.match);
   let out: BindingResult = MISSING;
 
-  for (const f of idx.fields) {
-    if (!f.isNumber) continue;
-    if (binding.query && f.refId !== binding.query) continue;
-    if (!matches(f)) continue;
-
+  for (const f of camposDoBinding(idx, binding, true)) {
     const vals = (f.field.values as unknown as any[]).map(toNum);
 
     // Checar se o dado está obsoleto (stale) comparando com o timestamp máximo global.
@@ -351,13 +415,10 @@ export function resolveBindingSeries(series: DataFrame[], binding?: MetricBindin
   const cacheKey = `s|${binding.query ?? ''}|${binding.match}`;
   if (idx.results.has(cacheKey)) return idx.results.get(cacheKey) as BindingSeries | undefined;
 
-  const matches = makeMatcher(binding.match);
   let out: BindingSeries | undefined = undefined;
 
-  for (const f of idx.fields) {
-    if (!f.isNumber || !f.timeField) continue;
-    if (binding.query && f.refId !== binding.query) continue;
-    if (!matches(f)) continue;
+  for (const f of camposDoBinding(idx, binding, true)) {
+    if (!f.timeField) continue;
     const rawV = f.field.values as unknown as any[];
     const rawT = f.timeField.values as unknown as any[];
     const times: number[] = [];
@@ -402,13 +463,9 @@ export function resolveBindingIdentity(series: DataFrame[], binding?: MetricBind
   const cacheKey = `i|${binding.query ?? ''}|${binding.match}`;
   if (idx.results.has(cacheKey)) return idx.results.get(cacheKey) as BindingIdentity | undefined;
 
-  const matches = makeMatcher(binding.match);
   let out: BindingIdentity | undefined = undefined;
 
-  for (const f of idx.fields) {
-    if (!f.isNumber) continue;
-    if (binding.query && f.refId !== binding.query) continue;
-    if (!matches(f)) continue;
+  for (const f of camposDoBinding(idx, binding, true)) {
     // Mesma ordem do leitor do cartão (extrairLinks): o nome do campo e, se
     // ele não servir (em modo Text o campo se chama só "Value"), o do frame.
     const dn = (f.field.config as any)?.displayNameFromDS as string | undefined;
@@ -429,14 +486,9 @@ export function resolveTextBinding(series: DataFrame[], binding?: MetricBinding)
   const cacheKey = `t|${binding.query ?? ''}|${binding.match}`;
   if (idx.results.has(cacheKey)) return idx.results.get(cacheKey) as string | undefined;
 
-  const matches = makeMatcher(binding.match);
   let out: string | undefined = undefined;
 
-  for (const f of idx.fields) {
-    if (f.isNumber) continue; // Apenas procura em campos de texto
-    if (binding.query && f.refId !== binding.query) continue;
-    if (!matches(f)) continue;
-
+  for (const f of camposDoBinding(idx, binding, false)) { // Apenas procura em campos de texto
     const vals = f.field.values as unknown as string[];
     // Pegar o último valor válido não vazio
     for (let i = vals.length - 1; i >= 0; i--) {
@@ -473,7 +525,6 @@ export function seriesDoBinding(series: DataFrame[], binding?: MetricBinding): S
   const cacheKey = `u|${binding.query ?? ''}|${binding.match}`;
   if (idx.results.has(cacheKey)) return idx.results.get(cacheKey) as SerieUsada[];
 
-  const matches = makeMatcher(binding.match);
   const temValor = (f: IndexedField) => {
     const vals = f.field.values as unknown as any[];
     for (let i = vals.length - 1; i >= 0; i--) {
@@ -483,10 +534,7 @@ export function seriesDoBinding(series: DataFrame[], binding?: MetricBinding): S
   };
   const colhe = (numeros: boolean): SerieUsada[] => {
     const out: SerieUsada[] = [];
-    for (const f of idx.fields) {
-      if (f.isNumber !== numeros) continue;
-      if (binding.query && f.refId !== binding.query) continue;
-      if (!matches(f)) continue;
+    for (const f of camposDoBinding(idx, binding, numeros)) {
       const labels = f.field.labels;
       out.push({ id: `${f.refId}|${f.hay}`, refId: f.refId, host: labels?.host, item: labels?.item });
       if (temValor(f)) break;
@@ -498,4 +546,16 @@ export function seriesDoBinding(series: DataFrame[], binding?: MetricBinding): S
 
   idx.results.set(cacheKey, out);
   return out;
+}
+
+/** Quantas medidas diferentes o texto do binding casa, quando nenhuma delas tem
+ *  exatamente aquele nome — "ping" casa com o ping de todos os equipamentos, e o
+ *  mapa mostra o primeiro que vier. 0 = o binding aponta para uma medida só. */
+export function medidasAmbiguas(series: DataFrame[], binding: MetricBinding): number {
+  if (!binding.match || series.length === 0) return 0;
+  const campos = Array.from(camposDoBinding(getIndex(series), binding, true));
+  const exato = stableMatch(binding.match).toLowerCase();
+  if (campos.some((f) => f.segments.includes(exato))) return 0;
+  const medidas = new Set(campos.map((f) => `${f.field.labels?.host}|${f.field.labels?.item ?? f.hay}`));
+  return medidas.size > 1 ? medidas.size : 0;
 }

@@ -1370,6 +1370,7 @@ const TopologyInner: React.FC<InnerProps> = ({
               series={data?.series ?? []}
               topology={topology}
               filtroLargo={options.filtroLargo}
+              publico={publico}
               onGuardarLargo={(largo) => onOptionsChange?.({ ...options, filtroLargo: largo })}
               onClose={() => setFiltroAberto(false)}
             />
